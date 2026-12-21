@@ -1,0 +1,732 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+
+namespace EasyDockAlpha;
+
+public partial class App : Application
+{
+    public static uint TestCommandMessage { get; private set; }
+
+    public StateStore Store { get; private set; } = null!;
+    public DockState State { get; private set; } = null!;
+    public ConfigService Config { get; private set; } = null!;
+    public DisplayService Displays { get; } = new();
+    public IconService IconService { get; private set; } = null!;
+    public List<MonitorInfo> Monitors { get; private set; } = new();
+    public DockWindow? Dock { get; private set; }
+    public SettingsWindow? SettingsWindow { get; private set; }
+    public TrayService? Tray { get; private set; }
+    public bool HotkeyInstalled { get; private set; }
+    public bool RunningLowIntegrity { get; private set; }
+
+    private DispatcherQueue _uiQueue = null!;
+    private DispatcherQueueTimer? _saveTimer;
+    private DispatcherQueueTimer? _trayRetryTimer;
+    private bool _savePending;
+    private bool _exiting;
+    private bool _cleanedUp;
+    private bool _displayRefreshQueued;
+    private readonly object _logGate = new();
+
+    private string _dataDir = "";
+    private readonly List<string> _cliAdds = new();
+    private bool _noAutoSummon;
+    private bool _openSettingsOnStart;
+    private int _startupAction; // installer helper: +1 enable autostart, -1 disable autostart
+    private Mutex? _instanceMutex;
+
+    public App()
+    {
+        Trace("App ctor enter");
+        InitializeComponent();
+        Trace("App ctor after InitializeComponent");
+        UnhandledException += (_, e) => Log("UNHANDLED: " + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            Log("APPDOMAIN UNHANDLED: " + e.ExceptionObject);
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+            Log("TASK UNOBSERVED: " + e.Exception);
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        Trace("OnLaunched enter");
+        try
+        {
+            _uiQueue = DispatcherQueue.GetForCurrentThread();
+            ParseCommandLine(Environment.GetCommandLineArgs().Skip(1).ToList());
+            if (_startupAction != 0)
+            {
+                try
+                {
+                    StartupService.SetEnabled(_startupAction > 0);
+                    Trace("startupAction=" + _startupAction + " -> " + StartupService.IsEnabled());
+                }
+                catch (Exception ex)
+                {
+                    Trace("startupAction failed: " + ex);
+                }
+                Application.Current.Exit();
+                return;
+            }
+            Trace("Parsed command line, dataDir=" + _dataDir);
+            if (string.IsNullOrWhiteSpace(_dataDir))
+            {
+                _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EasyDockAlpha");
+            }
+            _dataDir = EnsureWritableDataDir(_dataDir);
+            Trace("dataDir resolved=" + _dataDir);
+            bool createdNew = AcquireSingleInstance(_dataDir);
+            Trace("AcquireSingleInstance=" + createdNew);
+            if (!createdNew)
+            {
+                Application.Current.Exit();
+                return;
+            }
+            Store = new StateStore(_dataDir);
+            Trace("StateStore created; logPath=" + Store.LogPath);
+            State = Store.Load();
+            Config = new ConfigService();
+            try { State.Settings.StartWithWindows = StartupService.IsEnabled(); }
+            catch (Exception ex) { Log("Startup registration read failed: " + ex.Message); }
+            Trace("State loaded; items=" + State.Items.Count);
+            int integrityRid = NativeMethods.GetCurrentProcessIntegrityRid();
+            RunningLowIntegrity = integrityRid >= 0 && integrityRid < 0x2000;
+            Log("=== EasyDock Alpha boot ===");
+            Trace("Boot log attempted: exists=" + File.Exists(Store.LogPath));
+            Log("dataDir=" + Store.DataDir + " autoSummon=" + !_noAutoSummon + " openSettings=" + _openSettingsOnStart);
+            Log("configPath=" + Config.ConfigPath + " startWithWindows=" + State.Settings.StartWithWindows);
+            Log("processIntegrityRID=0x" + integrityRid.ToString("X") + " lowIntegrity=" + RunningLowIntegrity);
+            Log("args: " + string.Join(" ", Environment.GetCommandLineArgs().Skip(1)));
+            AddCliPaths();
+            State.Settings.Clamp();
+
+            IconService = new IconService(Store.IconCacheDir);
+            RefreshMonitors();
+            TestCommandMessage = NativeMethods.RegisterWindowMessageW("EasyDockAlpha.TestCommand");
+
+            Dock = new DockWindow(this);
+            Tray = new TrayService(SummonDock, ShowSettings, OnDisplayChanged, Log);
+            if (Tray.Handle == IntPtr.Zero) Log("Tray host unavailable");
+            HotkeyInstalled = Tray.RawKeyboardRegistered && !RunningLowIntegrity;
+            Log("Right-Ctrl raw keyboard registered=" + Tray.RawKeyboardRegistered + " lowIntegrity=" + RunningLowIntegrity);
+            if (RunningLowIntegrity)
+            {
+                Log("WARNING: Low-integrity process. Background Raw Input and tray icon need Medium integrity; run the exe via dist\\Alpha (junction to the installed Medium-integrity copy).");
+            }
+            if (!Tray.IconAdded)
+            {
+                // Explorer/taskbar can still be initializing right after logon.
+                // Retry a few times without blocking startup.
+                _trayRetryTimer = _uiQueue.CreateTimer();
+                _trayRetryTimer.Interval = TimeSpan.FromSeconds(3);
+                _trayRetryTimer.IsRepeating = true;
+                _trayRetryTimer.Tick += (_, _) =>
+                {
+                    Tray?.RetryIcon();
+                    if (Tray?.IconAdded == true) _trayRetryTimer?.Stop();
+                };
+                _trayRetryTimer.Start();
+            }
+
+            _saveTimer = _uiQueue.CreateTimer();
+            _saveTimer.Interval = TimeSpan.FromMilliseconds(280);
+            _saveTimer.IsRepeating = false;
+            _saveTimer.Tick += (_, _) =>
+            {
+                if (_savePending) SaveStateNow();
+            };
+
+            ScheduleSave();
+            if (HotkeyInstalled)
+            {
+                Tray?.ShowBalloon("EasyDock Alpha 已启动", "双击 Ctrl 唤出 Dock；右键托盘图标打开设置。");
+            }
+            Log("Startup services ready; scheduling Dock show");
+
+            // Let the XAML tree get its first layout pass before showing/animating.
+            _uiQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                Trace("Show callback enter");
+                Log("Show callback entered");
+                if (_exiting) return;
+                try
+                {
+                    if (_noAutoSummon) Dock?.ShowAtBottom();
+                    else Dock?.SummonDock();
+                    if (_openSettingsOnStart) ShowSettings();
+                }
+                catch (Exception ex)
+                {
+                    Log("Dock show/summon failed: " + ex);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Trace("OnLaunched exception: " + ex);
+            Log("OnLaunched failed: " + ex);
+            throw;
+        }
+    }
+
+    private static void Trace(string message)
+    {
+        string? path = Environment.GetEnvironmentVariable("EASYDOCK_TRACE");
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try { File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + Environment.NewLine); }
+        catch { }
+    }
+
+    private void ParseCommandLine(List<string> args)
+    {
+        for (int i = 0; i < args.Count; ++i)
+        {
+            string a = args[i];
+            if (a == "--data-dir" && i + 1 < args.Count) _dataDir = args[++i];
+            else if (a == "--add" && i + 1 < args.Count) _cliAdds.Add(args[++i]);
+            else if (a == "--no-auto-summon") _noAutoSummon = true;
+            else if (a == "--startup") _noAutoSummon = true; // registry Run: arrive quietly in the tray/bottom
+            else if (a == "--enable-autostart") _startupAction = 1;
+            else if (a == "--disable-autostart") _startupAction = -1;
+            else if (a == "--open-settings") _openSettingsOnStart = true;
+        }
+        if (!string.IsNullOrWhiteSpace(_dataDir)) _dataDir = Path.GetFullPath(_dataDir);
+    }
+
+    private bool AcquireSingleInstance(string dataDir)
+    {
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataDir.ToLowerInvariant())))[..16];
+        var mutex = new Mutex(true, "Local\\EasyDockAlpha." + hash, out bool createdNew);
+        if (createdNew)
+        {
+            _instanceMutex = mutex;
+            return true;
+        }
+        mutex.Dispose();
+        // Re-launching the exe while Alpha is running surfaces the existing Dock.
+        IntPtr existing = NativeMethods.FindWindowW("WinUIDesktopWin32WindowClass", "EasyDock Alpha");
+        if (existing != IntPtr.Zero)
+        {
+            uint message = NativeMethods.RegisterWindowMessageW("EasyDockAlpha.TestCommand");
+            _ = NativeMethods.PostMessageW(existing, message, new IntPtr(1), IntPtr.Zero);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Some restricted/unpackaged launch environments deny writes outside the
+    /// application folder even though the folder exists. Probe early and fall
+    /// back to a data folder next to the exe instead of failing silently.
+    /// </summary>
+    private static string EnsureWritableDataDir(string preferred)
+    {
+        if (TryPrepareWritableDir(preferred)) return preferred;
+        string fallback = Path.Combine(AppContext.BaseDirectory, "data");
+        if (TryPrepareWritableDir(fallback)) return fallback;
+        return preferred;
+    }
+
+    private static bool TryPrepareWritableDir(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            Directory.CreateDirectory(Path.Combine(dir, "icon-cache"));
+            string probe = Path.Combine(dir, ".write-test-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSupportedDropPath(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path)) return true;
+            if (!File.Exists(path)) return false;
+            string ext = Path.GetExtension(path);
+            return ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) || ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    private void AddCliPaths()
+    {
+        if (_cliAdds.Count == 0) return;
+        int added = 0;
+        foreach (string raw in _cliAdds)
+        {
+            string path;
+            try { path = Path.GetFullPath(raw); } catch { continue; }
+            if (!IsSupportedDropPath(path)) continue;
+            if (State.Items.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase))) continue;
+            if (State.Items.Count >= 32) break;
+            State.Items.Add(path);
+            ++added;
+        }
+        Log("CLI add: added=" + added + " rejected=" + (_cliAdds.Count - added));
+        if (added > 0) SaveStateNow();
+    }
+
+    public void Log(string message)
+    {
+        try
+        {
+            if (Store == null) return;
+            lock (_logGate)
+            {
+                File.AppendAllText(Store.LogPath,
+                    DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + Environment.NewLine, Encoding.UTF8);
+            }
+        }
+        catch { }
+    }
+
+    // ---------------------------------------------------------------------
+    // Monitors & settings
+    // ---------------------------------------------------------------------
+
+    public MonitorInfo GetSelectedMonitor() => Displays.SelectMonitor(Monitors, State.Settings.MonitorDevice);
+
+    private void RefreshMonitors()
+    {
+        Monitors = Displays.EnumerateMonitors();
+        var settings = State.Settings;
+        if (Monitors.Count > 0 &&
+            !Monitors.Any(m => string.Equals(m.DeviceName, settings.MonitorDevice, StringComparison.OrdinalIgnoreCase)))
+        {
+            settings.MonitorDevice = (Monitors.FirstOrDefault(m => m.IsPrimary) ?? Monitors[0]).DeviceName;
+        }
+        Log("Monitors(" + Monitors.Count + "): " + string.Join(" || ", Monitors.Select(m => m.Label)));
+        Log("Selected monitor: " + GetSelectedMonitor().Label);
+    }
+
+    private void OnDisplayChanged()
+    {
+        if (_exiting) return;
+        if (_displayRefreshQueued) return;
+        _displayRefreshQueued = true;
+        _uiQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _displayRefreshQueued = false;
+            if (_exiting) return;
+            Log("Display/settings broadcast received");
+            RefreshMonitors();
+            Dock?.OnDisplaysChanged();
+            SettingsWindow?.RefreshMonitors();
+            SaveStateNow();
+        });
+    }
+
+    public void ApplySettings()
+    {
+        State.Settings.Clamp();
+        Dock?.OnSettingsChanged();
+        // Settings are tiny; write synchronously so a quick close / crash / power
+        // loss right after a slider drag cannot lose the change.
+        SaveStateNow();
+    }
+
+    public void ScheduleSave()
+    {
+        if (_exiting || Store == null) return;
+        _savePending = true;
+        if (_saveTimer == null) return;
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
+    public void SaveStateNow()
+    {
+        _savePending = false;
+        try
+        {
+            Store.Save(State);
+        }
+        catch (Exception ex)
+        {
+            Log("SaveState failed: " + ex.Message);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // AppData config import/export, startup registration, clear-all reset
+    // ---------------------------------------------------------------------
+
+    public bool TrySetStartWithWindows(bool enabled, out string message)
+    {
+        try
+        {
+            StartupService.SetEnabled(enabled);
+            bool actual = StartupService.IsEnabled();
+            State.Settings.StartWithWindows = actual;
+            SaveStateNow();
+            string command = StartupService.GetCommand() ?? "(none)";
+            Log("Start with Windows requested=" + enabled + " actual=" + actual + " command=" + command);
+            if (actual != enabled)
+            {
+                message = $"未能确认开机自启状态：注册表实际为{(actual ? "开启" : "关闭")}。";
+                return false;
+            }
+            message = enabled
+                ? "已开启开机自启：登录 Windows 后在后台启动 EasyDock 并显示底部 Dock。"
+                : "已关闭开机自启。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            State.Settings.StartWithWindows = StartupService.IsEnabled();
+            SaveStateNow();
+            Log("Start with Windows failed: " + ex.Message);
+            message = "设置开机自启失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    public bool TryExportConfig(out string message)
+    {
+        try
+        {
+            string path = Config.Export(State);
+            Log("Config exported: " + path + " items=" + State.Items.Count +
+                " startWithWindows=" + State.Settings.StartWithWindows);
+            message = $"已导出全部设置和 {State.Items.Count} 个图标。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("Config export failed: " + ex.Message);
+            message = "导出配置失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    public bool TryImportConfig(out string message)
+    {
+        try
+        {
+            DockState imported = Config.Import();
+            StartupService.SetEnabled(imported.Settings.StartWithWindows);
+            imported.Settings.StartWithWindows = StartupService.IsEnabled();
+            State = imported;
+            RefreshMonitors();
+            State.Settings.Clamp();
+            Dock?.ReloadFromState();
+            SettingsWindow?.ReloadFromState();
+            SaveStateNow();
+            Log("Config imported: " + Config.ConfigPath + " items=" + State.Items.Count +
+                " startWithWindows=" + State.Settings.StartWithWindows);
+            message = $"已导入配置：{State.Items.Count} 个图标和全部设置。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("Config import failed: " + ex.Message);
+            message = "导入配置失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    public bool TryResetAllData(out string message)
+    {
+        try
+        {
+            StartupService.SetEnabled(false);
+            var primary = Monitors.FirstOrDefault(m => m.IsPrimary) ?? Monitors.FirstOrDefault();
+            var fresh = new DockState();
+            fresh.Settings.MonitorDevice = primary?.DeviceName ?? State.Settings.MonitorDevice;
+            fresh.Settings.Clamp();
+            State = fresh;
+            // Drop old images first so their files are no longer held by the UI.
+            Dock?.ReloadFromState();
+            Config.Delete();
+            ClearIconCacheFiles();
+            try { File.Delete(Store.StatePath + ".corrupt"); } catch { }
+            try { File.Delete(Store.StatePath + ".tmp"); } catch { }
+            SettingsWindow?.ReloadFromState();
+            SaveStateNow();
+            Log("All data cleared and defaults restored; config deleted=" + !Config.Exists);
+            message = "已还原默认设置，并清空所有图标、图标缓存和 AppData 配置文件。";
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log("Clear all data failed: " + ex.Message);
+            message = "还原默认设置失败：" + ex.Message;
+            return false;
+        }
+    }
+
+    private void ClearIconCacheFiles()
+    {
+        try
+        {
+            if (!Directory.Exists(Store.IconCacheDir)) return;
+            int failed = 0;
+            foreach (string file in Directory.EnumerateFiles(Store.IconCacheDir))
+            {
+                try { File.Delete(file); }
+                catch { ++failed; }
+            }
+            foreach (string dir in Directory.EnumerateDirectories(Store.IconCacheDir))
+            {
+                try { Directory.Delete(dir, recursive: true); }
+                catch { ++failed; }
+            }
+            if (failed > 0) Log("Icon cache clear: " + failed + " entries could not be deleted");
+        }
+        catch (Exception ex)
+        {
+            Log("Icon cache clear failed: " + ex.Message);
+        }
+    }
+
+    public void OpenConfigFolder()
+    {
+        try
+        {
+            Config.EnsureDirectory();
+            var psi = new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = "\"" + Config.ConfigDir + "\"",
+                UseShellExecute = true,
+            };
+            Process.Start(psi);
+            Log("Opened config folder: " + Config.ConfigDir);
+        }
+        catch (Exception ex)
+        {
+            Log("Open config folder failed: " + ex.Message);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Summon, settings, tray callbacks
+    // ---------------------------------------------------------------------
+
+    public void SummonDock()
+    {
+        Log("Summon requested");
+        Dock?.SummonDock();
+    }
+
+    public void ShowSettings()
+    {
+        if (_exiting) return;
+        try
+        {
+            if (SettingsWindow != null)
+            {
+                SettingsWindow.Activate();
+                var handle = WinRT.Interop.WindowNative.GetWindowHandle(SettingsWindow);
+                _ = NativeMethods.SetForegroundWindow(handle);
+                return;
+            }
+            Log("Opening SettingsWindow");
+            SettingsWindow = new SettingsWindow(this);
+            SettingsWindow.Activate();
+        }
+        catch (Exception ex)
+        {
+            Log("ShowSettings failed: " + ex);
+            SettingsWindow = null;
+        }
+    }
+
+    public void OnSettingsClosed(SettingsWindow window)
+    {
+        if (ReferenceEquals(SettingsWindow, window)) SettingsWindow = null;
+        Log("SettingsWindow closed");
+        SaveStateNow();
+    }
+
+    public void OnDockClosed()
+    {
+        Log("DockWindow closed");
+        if (_exiting) return;
+        _exiting = true;
+        Cleanup();
+        Application.Current.Exit();
+    }
+
+    // ---------------------------------------------------------------------
+    // Launch & test hooks
+    // ---------------------------------------------------------------------
+
+    public void LaunchPath(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                Log("Launch skipped, missing: " + path);
+                return;
+            }
+            var psi = new ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = true,
+            };
+            Process.Start(psi);
+            Log("Launched: " + path);
+        }
+        catch (Exception ex)
+        {
+            Log("Launch failed: " + path + " :: " + ex.Message);
+        }
+    }
+
+    public void HandleTestCommand(int command, long lParam)
+    {
+        Log("TestCommand " + command + " lParam=" + lParam);
+        switch (command)
+        {
+            case 1:
+                Dock?.SummonDock();
+                break;
+            case 2:
+                Dock?.SendToBottom(animate: true);
+                break;
+            case 3:
+                ShowSettings();
+                break;
+            case 4:
+                int from = (int)(lParam & 0xFFFF);
+                int to = (int)((lParam >> 16) & 0xFFFF);
+                Dock?.ReorderItems(from, to);
+                break;
+            case 5:
+                SaveStateNow();
+                break;
+            case 6:
+                Log("STATE items=" + State.Items.Count + " monitor=" + State.Settings.MonitorDevice +
+                    " pos=" + State.Settings.PositionX + "," + State.Settings.PositionY +
+                    " radius=" + State.Settings.CornerRadius);
+                break;
+            case 7:
+                Dock?.TestSetHover((int)(lParam & 0xFFFF));
+                break;
+            case 8:
+                Dock?.TestSetHover(-1);
+                break;
+            case 9:
+                Dock?.TestLaunch((int)(lParam & 0xFFFF));
+                break;
+            case 10:
+                Log("SPRING " + Dock?.GetSpringDebug());
+                break;
+            case 11:
+                Dock?.TestSimulateDeactivation();
+                break;
+            case 12:
+                Log("DOUBLE-CTRL SELF-TEST: " + (RunDoubleCtrlDetectorSelfTest() ? "PASS" : "FAIL"));
+                break;
+            case 13:
+                Log("RAWKEY registered=" + Tray?.RawKeyboardRegistered + " events=" + Tray?.RawKeyEventCount +
+                    " last=" + Tray?.RawLastKeyInfo + " lowIntegrity=" + RunningLowIntegrity);
+                break;
+            case 14:
+                Dock?.TestStartClick((int)(lParam & 0xFFFF));
+                break;
+            case 15:
+                Log("CLICK " + Dock?.GetClickDebug());
+                break;
+            case 16:
+                Log("LAYOUT " + Dock?.GetLayoutDebug());
+                break;
+            case 17:
+                _ = TryExportConfig(out string exportMessage);
+                Log("CONFIG export result=" + exportMessage);
+                break;
+            case 18:
+                _ = TryImportConfig(out string importMessage);
+                Log("CONFIG import result=" + importMessage);
+                break;
+            case 19:
+                _ = TryResetAllData(out string resetMessage);
+                Log("CONFIG reset result=" + resetMessage);
+                break;
+            case 20:
+                Log("CONFIG path=" + Config.ConfigPath + " exists=" + Config.Exists +
+                    " startWithWindows=" + State.Settings.StartWithWindows +
+                    " registry=" + StartupService.IsEnabled() +
+                    " command=" + (StartupService.GetCommand() ?? "(none)"));
+                break;
+            case 21:
+                _ = TrySetStartWithWindows(!State.Settings.StartWithWindows, out string startupMessage);
+                Log("CONFIG startup result=" + startupMessage);
+                break;
+        }
+    }
+
+    private static bool RunDoubleCtrlDetectorSelfTest()
+    {
+        static bool TapRight(DoubleCtrlDetector d)
+        {
+            _ = d.OnKey(NativeMethods.VK_RCONTROL, true);
+            return d.OnKey(NativeMethods.VK_RCONTROL, false);
+        }
+        static bool TapLeft(DoubleCtrlDetector d)
+        {
+            _ = d.OnKey(NativeMethods.VK_LCONTROL, true);
+            return d.OnKey(NativeMethods.VK_LCONTROL, false);
+        }
+        var d = new DoubleCtrlDetector { IntervalMs = 500 };
+        if (TapRight(d)) return false;      // first clean right-Ctrl tap: no trigger
+        if (!TapRight(d)) return false;     // second clean right-Ctrl tap: trigger
+        if (TapLeft(d)) return false;       // left Ctrl double-tap must not trigger
+        if (TapLeft(d)) return false;
+        // Right Ctrl + key must not count as a bare Ctrl tap.
+        _ = d.OnKey(NativeMethods.VK_RCONTROL, true);
+        _ = d.OnKey(0x43, true);           // C
+        _ = d.OnKey(0x43, false);
+        if (d.OnKey(NativeMethods.VK_RCONTROL, false)) return false;
+        if (TapRight(d)) return false;
+        if (!TapRight(d)) return false;
+        // Right Ctrl while left Ctrl is held is a chord, not a clean right-Ctrl tap.
+        var chord = new DoubleCtrlDetector { IntervalMs = 500 };
+        _ = chord.OnKey(NativeMethods.VK_LCONTROL, true);
+        if (TapRight(chord)) return false;
+        if (TapRight(chord)) return false;
+        _ = chord.OnKey(NativeMethods.VK_LCONTROL, false);
+        // Another key between the two right-Ctrl taps cancels the sequence.
+        if (TapRight(d)) return false;
+        _ = d.OnKey(0x41, true);           // A
+        _ = d.OnKey(0x41, false);
+        if (TapRight(d)) return false;
+        if (!TapRight(d)) return false;
+        return true;
+    }
+
+    public void ExitApplication()
+    {
+        if (_exiting) return;
+        _exiting = true;
+        Log("Exit requested");
+        Cleanup();
+        try { SettingsWindow?.Close(); } catch { }
+        try { Dock?.Close(); } catch { }
+        Application.Current.Exit();
+    }
+
+    private void Cleanup()
+    {
+        if (_cleanedUp) return;
+        _cleanedUp = true;
+        try { _saveTimer?.Stop(); } catch { }
+        try { _trayRetryTimer?.Stop(); } catch { }
+        SaveStateNow();
+        try { Tray?.Dispose(); } catch { }
+        try { _instanceMutex?.ReleaseMutex(); _instanceMutex?.Dispose(); _instanceMutex = null; } catch { }
+        Log("Cleanup done");
+    }
+}
