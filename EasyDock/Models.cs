@@ -1,4 +1,4 @@
-﻿namespace EasyDock;
+namespace EasyDock;
 
 public readonly record struct RectI(int Left, int Top, int Right, int Bottom)
 {
@@ -14,7 +14,8 @@ public sealed class DockSettings
     public double PositionX { get; set; } = 50;
     public double PositionY { get; set; } = 100;
     public double CornerRadius { get; set; } = 38;
-    public double BackgroundTransparency { get; set; } = 0; // 0% keeps the original acrylic; 100% hides only the background
+    public double BackgroundBlur { get; set; } = BackdropBlurRenderer.DefaultBlurDip; // Gaussian sigma in DIP; 0 disables live capture
+    public double BackgroundTransparency { get; set; } = 0; // 0% full frosted background; 100% hides only the background
     public double ClickAmplitude { get; set; } = 5.0;     // DIP downward dip; also drives dimming
     public double ClickDurationMs { get; set; } = 520;   // full dip -> hold -> return timeline
     public double IconSize { get; set; } = 54.0;          // DIP; Dock capsule and layout follow this
@@ -28,6 +29,8 @@ public sealed class DockSettings
         PositionX = Math.Clamp(PositionX, 0, 100);
         PositionY = Math.Clamp(PositionY, 0, 100);
         CornerRadius = Math.Clamp(CornerRadius, 0, 48);
+        if (!double.IsFinite(BackgroundBlur)) BackgroundBlur = BackdropBlurRenderer.DefaultBlurDip;
+        BackgroundBlur = Math.Clamp(BackgroundBlur, 0, BackdropBlurRenderer.MaxBlurDip);
         if (!double.IsFinite(BackgroundTransparency)) BackgroundTransparency = 0;
         BackgroundTransparency = Math.Clamp(BackgroundTransparency, 0, 100);
         if (!double.IsFinite(ClickAmplitude)) ClickAmplitude = 5.0;
@@ -49,6 +52,7 @@ public sealed class DockSettings
         PositionX = PositionX,
         PositionY = PositionY,
         CornerRadius = CornerRadius,
+        BackgroundBlur = BackgroundBlur,
         BackgroundTransparency = BackgroundTransparency,
         ClickAmplitude = ClickAmplitude,
         ClickDurationMs = ClickDurationMs,

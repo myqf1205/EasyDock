@@ -136,17 +136,34 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Dock 背景透明度" Foreground="White" VerticalAlignment="Center" />
+                                    <TextBlock Text="背景模糊程度" Foreground="White" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="BackgroundBlurValue" Grid.Column="1"
+                                               Foreground="White" Opacity="0.8" />
+                                </Grid>
+                                <Slider x:Name="BackgroundBlurSlider" Minimum="0" Maximum="40" StepFrequency="1"
+                                        ValueChanged="BackgroundBlurSlider_ValueChanged"
+                                        AutomationProperties.Name="背景模糊程度" />
+                                <TextBlock x:Name="BackgroundBlurHint" TextWrapping="Wrap"
+                                           Opacity="0.65" FontSize="12" Foreground="White" />
+
+                                <Border Height="1" Background="#24FFFFFF" Margin="0,4" />
+
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="背景底色透明度" Foreground="White" VerticalAlignment="Center" />
                                     <TextBlock x:Name="BackgroundTransparencyValue" Grid.Column="1"
                                                Foreground="White" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="BackgroundTransparencySlider" Minimum="0" Maximum="100"
                                         StepFrequency="1"
                                         ValueChanged="BackgroundTransparencySlider_ValueChanged"
-                                        AutomationProperties.Name="Dock 背景透明度" />
+                                        AutomationProperties.Name="背景底色透明度" />
                                 <TextBlock x:Name="BackgroundTransparencyHint" TextWrapping="Wrap"
                                            Opacity="0.65" FontSize="12" Foreground="White" />
-                                <TextBlock Text="圆角和背景透明度会实时应用到 Dock。窗口外围保持真正透明；胶囊内只显示圆角 Acrylic 背景，图标与描边不受透明度影响。"
+                                <TextBlock Text="圆角、实时模糊和底色透明度会立即应用到 Dock。窗口外围保持真正透明；模糊程度为 0 时直接关闭模糊，只保留底色。"
                                            TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="White" />
                             </StackPanel>
                         </Border>

@@ -1,6 +1,7 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
@@ -35,6 +36,7 @@ public sealed partial class DockWindow : Window
     public const double HoverReservePerSideFactor = HoverWeightSumBound / 2.0 * HoverSpringOvershootFactor;
     private const int SummonMotionDurationMs = 440;
     private const int SummonOpacityDurationMs = 360;
+    private const int BlurFrameIntervalMs = 50;
     private const double SummonScaleOvershootFraction = 0.64;
     private const double SummonOpacityPeakFraction = 0.45;
     private const nuint SubclassId = 0x414C5048; // "ALPH"
@@ -77,6 +79,7 @@ public sealed partial class DockWindow : Window
 
     private readonly App _app;
     private readonly IntPtr _hwnd;
+    private readonly DispatcherQueue _uiQueue;
     private readonly AppWindow _appWindow;
     private readonly NativeMethods.SubclassProc _subclassProc;
     private readonly SolidColorBrush _normalBorderBrush = new(Windows.UI.Color.FromArgb(0x52, 255, 255, 255));
@@ -91,6 +94,7 @@ public sealed partial class DockWindow : Window
     private readonly List<double> _currentCentersWindowLocal = new();
 
     private DispatcherQueueTimer? _springTimer;
+    private DispatcherQueueTimer? _backdropBlurTimer;
     private long _lastSpringTicks;
     private DispatcherQueueTimer? _slideTimer;
     private DispatcherQueueTimer? _pendingSinkTimer;
@@ -111,7 +115,7 @@ public sealed partial class DockWindow : Window
     private int _animationToken;
 
     private DockMode _mode = DockMode.Bottom;
-    private bool _disposed;
+    private volatile bool _disposed;
     private bool _pointerInside;
     private double _pointerX;
     private int _pressedIndex = -1;
@@ -126,6 +130,19 @@ public sealed partial class DockWindow : Window
 
     private bool _externalDragOver;
     private bool _pendingSink;
+    private BackdropBlurRequest? _backdropBlurRequest;
+    private CancellationTokenSource? _backdropBlurCts;
+    private Task? _backdropBlurWorker;
+    private readonly object _blurFrameGate = new();
+    private BlurFrame? _pendingBlurFrame;
+    private bool _blurFrameApplyQueued;
+    private WriteableBitmap? _blurTexture;
+    private int _blurTextureWidth;
+    private int _blurTextureHeight;
+    private bool _backdropBlurErrorLogged;
+
+    private sealed record BackdropBlurRequest(RectI ScreenRect, double WidthDip, double HeightDip,
+        double RadiusDip, double BlurDip);
 
     public IntPtr Hwnd => _hwnd;
     public bool IsSummonedOrAnimating => _mode == DockMode.Foreground || _mode == DockMode.AnimatingIn;
@@ -140,6 +157,7 @@ public sealed partial class DockWindow : Window
     {
         _app = app;
         InitializeComponent();
+        _uiQueue = DispatcherQueue;
         SystemBackdrop = new TransparentBackdrop();
 
         _hwnd = WindowNative.GetWindowHandle(this);
@@ -176,7 +194,7 @@ public sealed partial class DockWindow : Window
 
         UpdateLayoutFit();
         UpdateCornerRadius();
-        UpdateBackgroundTransparency();
+        UpdateBackgroundAppearance();
         RebuildIcons(animate: false, oldCenters: null);
         _app.Log("Dock hwnd=0x" + _hwnd.ToInt64().ToString("X") + " chrome configured style=0x" +
                  NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_STYLE).ToInt64().ToString("X"));
@@ -340,24 +358,256 @@ public sealed partial class DockWindow : Window
         // 32 -> capsule 62); WinUI clamps anyway, but keep all pieces consistent.
         double effective = Math.Min(r, CapsuleHeight / 2.0);
         var radius = new CornerRadius(effective);
-        CapsuleBackdrop.CornerRadius = radius;
         CapsuleOverlay.CornerRadius = radius;
         DropSlotIndicator.CornerRadius = new CornerRadius(Math.Max(2, Math.Min(r - 8, (CapsuleHeight - 12) / 2.0)));
     }
 
     /// <summary>
-    /// Fade the acrylic material and its tinted overlay together. The default
-    /// (0% transparency) is visually identical to the original capsule. At
-    /// 100% both background layers disappear while icons and border remain.
+    /// Keep the live blurred backdrop at full strength and let the transparency
+    /// slider fade only the tinted glass overlay. Blur amount therefore changes
+    /// visible softness directly; setting it to zero hides the capture layer.
     /// </summary>
-    private void UpdateBackgroundTransparency()
+    private void UpdateBackgroundAppearance()
     {
         double transparency = Math.Clamp(_app.State.Settings.BackgroundTransparency, 0, 100);
         double opacity = 1.0 - transparency / 100.0;
-        CapsuleBackdrop.Opacity = opacity;
         CapsuleOverlay.Background = _capsuleOverlayBrush;
         _capsuleOverlayBrush.Color = Windows.UI.Color.FromArgb(
             (byte)Math.Round(0x30 * opacity), 0x13, 0x1A, 0x28);
+        CapsuleBlurImage.Opacity = 1.0;
+
+        bool live = _app.State.Settings.BackgroundBlur > 0.01;
+        if (live)
+        {
+            CapsuleBlurImage.Visibility = Visibility.Visible;
+            EnsureBackdropBlurTimer();
+            RefreshBackdropBlur();
+        }
+        else
+        {
+            _backdropBlurTimer?.Stop();
+            StopBackdropBlurWorker();
+            CapsuleBlurImage.Visibility = Visibility.Collapsed;
+            CapsuleBlurImage.Source = null;
+            _blurTexture = null;
+            _blurTextureWidth = 0;
+            _blurTextureHeight = 0;
+            DiscardPendingBlurFrame();
+        }
+    }
+
+    private void EnsureBackdropBlurTimer()
+    {
+        if (_backdropBlurTimer == null)
+        {
+            _backdropBlurTimer = DispatcherQueue.CreateTimer();
+            _backdropBlurTimer.Interval = TimeSpan.FromMilliseconds(BlurFrameIntervalMs);
+            _backdropBlurTimer.IsRepeating = true;
+            _backdropBlurTimer.Tick += BackdropBlurTimer_Tick;
+        }
+        if (!_backdropBlurTimer.IsRunning) _backdropBlurTimer.Start();
+        if (_backdropBlurWorker is not { IsCompleted: false }) StartBackdropBlurWorker();
+    }
+
+    private void StartBackdropBlurWorker()
+    {
+        var cts = new CancellationTokenSource();
+        _backdropBlurCts = cts;
+        _backdropBlurWorker = Task.Run(async () =>
+        {
+            try { await RunBackdropBlurWorkerAsync(cts.Token); }
+            finally { cts.Dispose(); }
+        });
+    }
+
+    private void StopBackdropBlurWorker()
+    {
+        Volatile.Write(ref _backdropBlurRequest, null);
+        var cts = _backdropBlurCts;
+        _backdropBlurCts = null;
+        _backdropBlurWorker = null;
+        cts?.Cancel();
+    }
+
+    private async Task RunBackdropBlurWorkerAsync(CancellationToken cancellationToken)
+    {
+        using var renderer = new BackdropBlurRenderer(_hwnd);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(BlurFrameIntervalMs));
+        bool hasCaptureResources = false;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                BackdropBlurRequest? request = Volatile.Read(ref _backdropBlurRequest);
+                if (request == null)
+                {
+                    if (hasCaptureResources)
+                    {
+                        renderer.Reset();
+                        hasCaptureResources = false;
+                    }
+                    continue;
+                }
+
+                hasCaptureResources = true;
+                BlurFrame? frame = renderer.Render(request.ScreenRect, request.WidthDip, request.HeightDip,
+                    request.RadiusDip, request.BlurDip);
+                if (frame == null) continue;
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    frame.Return();
+                    break;
+                }
+                QueueBackdropBlurFrame(frame);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _ = _uiQueue.TryEnqueue(() => OnBackdropBlurFailed(ex));
+        }
+    }
+
+    private void QueueBackdropBlurFrame(BlurFrame frame)
+    {
+        bool scheduleApply = false;
+        BlurFrame? discard = null;
+        lock (_blurFrameGate)
+        {
+            if (_disposed)
+            {
+                discard = frame;
+            }
+            else
+            {
+                discard = _pendingBlurFrame;
+                _pendingBlurFrame = frame;
+                if (!_blurFrameApplyQueued)
+                {
+                    _blurFrameApplyQueued = true;
+                    scheduleApply = true;
+                }
+            }
+        }
+        discard?.Return();
+        if (scheduleApply) _ = _uiQueue.TryEnqueue(ApplyPendingBackdropBlurFrame);
+    }
+
+    private void ApplyPendingBackdropBlurFrame()
+    {
+        BlurFrame? frame;
+        lock (_blurFrameGate)
+        {
+            frame = _pendingBlurFrame;
+            _pendingBlurFrame = null;
+            _blurFrameApplyQueued = false;
+        }
+        if (frame == null) return;
+        try
+        {
+            if (_disposed || _iconMenuOpen || _backdropBlurRequest == null ||
+                _app.State.Settings.BackgroundBlur <= 0.01)
+                return;
+            if (_blurTexture == null || _blurTextureWidth != frame.Width || _blurTextureHeight != frame.Height)
+            {
+                _blurTexture = new WriteableBitmap(frame.Width, frame.Height);
+                _blurTextureWidth = frame.Width;
+                _blurTextureHeight = frame.Height;
+            }
+            using (Stream stream = _blurTexture.PixelBuffer.AsStream())
+            {
+                stream.Position = 0;
+                stream.Write(frame.Pixels, 0, frame.Length);
+            }
+            _blurTexture.Invalidate();
+            if (!ReferenceEquals(CapsuleBlurImage.Source, _blurTexture))
+                CapsuleBlurImage.Source = _blurTexture;
+        }
+        finally
+        {
+            frame.Return();
+        }
+    }
+
+    private void DiscardPendingBlurFrame()
+    {
+        BlurFrame? pending;
+        lock (_blurFrameGate)
+        {
+            pending = _pendingBlurFrame;
+            _pendingBlurFrame = null;
+        }
+        pending?.Return();
+    }
+
+    private void OnBackdropBlurFailed(Exception ex)
+    {
+        if (_disposed) return;
+        _backdropBlurTimer?.Stop();
+        StopBackdropBlurWorker();
+        CapsuleBlurImage.Source = null;
+        CapsuleBlurImage.Visibility = Visibility.Collapsed;
+        _blurTexture = null;
+        _blurTextureWidth = 0;
+        _blurTextureHeight = 0;
+        DiscardPendingBlurFrame();
+        if (!_backdropBlurErrorLogged)
+        {
+            _backdropBlurErrorLogged = true;
+            _app.Log("Live backdrop blur unavailable: " + ex);
+        }
+    }
+
+    private void BackdropBlurTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed)
+        {
+            sender.Stop();
+            return;
+        }
+        var s = _app.State.Settings;
+        if (s.BackgroundBlur <= 0.01)
+        {
+            sender.Stop();
+            return;
+        }
+        RefreshBackdropBlur();
+    }
+
+    private void RefreshBackdropBlur()
+    {
+        if (_disposed) return;
+        // The visual root is scaled/slid during pop-in and retract animations.
+        // Wait until it rests so captured pixels line up 1:1 with the backdrop.
+        if (_iconMenuOpen || (_mode != DockMode.Bottom && _mode != DockMode.Foreground))
+        {
+            Volatile.Write(ref _backdropBlurRequest, null);
+            return;
+        }
+        if (!NativeMethods.GetWindowRect(_hwnd, out var window))
+        {
+            Volatile.Write(ref _backdropBlurRequest, null);
+            return;
+        }
+
+        double widthDip = _currentCapsuleWidthDip;
+        if (widthDip <= 1 || CapsuleHeight <= 1)
+        {
+            Volatile.Write(ref _backdropBlurRequest, null);
+            return;
+        }
+        double scale = NativeMethods.GetDpiForWindow(_hwnd) / 96.0;
+        if (!double.IsFinite(scale) || scale <= 0) scale = _app.GetSelectedMonitor().Scale;
+        int width = Math.Max(2, (int)Math.Round(widthDip * scale));
+        int height = Math.Max(2, (int)Math.Round(CapsuleHeight * scale));
+        int left = window.Left + (int)Math.Round(_currentCapsuleLeftDip * scale);
+        int top = window.Bottom - height;
+        double radius = Math.Min(_app.State.Settings.CornerRadius, CapsuleHeight / 2.0);
+        Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
+            new RectI(left, top, left + width, top + height), widthDip, CapsuleHeight,
+            radius, _app.State.Settings.BackgroundBlur));
     }
 
     /// <summary>Apply live icon-size / spacing / magnification changes without rebuilding bitmaps.</summary>
@@ -465,7 +715,7 @@ public sealed partial class DockWindow : Window
         _app.Log("Dock settings changed");
         UpdateLayoutFit();
         UpdateCornerRadius();
-        UpdateBackgroundTransparency();
+        UpdateBackgroundAppearance();
         ApplyMetricsToIconViews();
         if (_mode == DockMode.Bottom || _mode == DockMode.Foreground)
         {
@@ -504,7 +754,7 @@ public sealed partial class DockWindow : Window
         _clickEffects.Clear();
         UpdateLayoutFit();
         UpdateCornerRadius();
-        UpdateBackgroundTransparency();
+        UpdateBackgroundAppearance();
         RebuildIcons(animate: false, oldCenters: null);
         ApplyLayoutAndGeometry();
         _app.Log("Dock reloaded from state items=" + _app.State.Items.Count);
@@ -956,6 +1206,18 @@ public sealed partial class DockWindow : Window
         StopSlideTimer();
         _springTimer?.Stop();
         StopForegroundWatch();
+        _backdropBlurTimer?.Stop();
+        Volatile.Write(ref _backdropBlurRequest, null);
+        var blurCts = _backdropBlurCts;
+        _backdropBlurCts = null;
+        var blurWorker = _backdropBlurWorker;
+        _backdropBlurWorker = null;
+        blurCts?.Cancel();
+        if (blurWorker != null)
+        {
+            try { _ = blurWorker.Wait(600); } catch { }
+        }
+        DiscardPendingBlurFrame();
     }
 
     // ---------------------------------------------------------------------
@@ -1617,11 +1879,13 @@ public sealed partial class DockWindow : Window
         settings.Click += (_, _) => _app.ShowSettings();
         menu.Items.Add(settings);
         _iconMenuOpen = true;
+        Volatile.Write(ref _backdropBlurRequest, null);
         _foregroundLostSince = 0;
         menu.Closed += (_, _) =>
         {
             _iconMenuOpen = false;
             _foregroundLostSince = 0;
+            RefreshBackdropBlur();
         };
         try
         {

@@ -79,6 +79,7 @@ public sealed partial class SettingsWindow : Window
         PosXSlider.Value = Math.Clamp(s.PositionX, 0, 100);
         PosYSlider.Value = Math.Clamp(s.PositionY, 0, 100);
         RadiusSlider.Value = Math.Clamp(s.CornerRadius, 0, 48);
+        BackgroundBlurSlider.Value = Math.Clamp(s.BackgroundBlur, 0, BackdropBlurRenderer.MaxBlurDip);
         BackgroundTransparencySlider.Value = Math.Clamp(s.BackgroundTransparency, 0, 100);
         ClickAmplitudeSlider.Value = Math.Clamp(s.ClickAmplitude, 0, 12);
         ClickDurationSlider.Value = Math.Clamp(s.ClickDurationMs, 180, 1000);
@@ -110,12 +111,16 @@ public sealed partial class SettingsWindow : Window
             : s.CornerRadius <= 2
                 ? "接近直角矩形。滑杆可实时改变 Dock 的圆角。"
                 : "滑杆可实时改变 Dock 的圆角，最大 48°。";
+        BackgroundBlurValue.Text = s.BackgroundBlur <= 0.01 ? "关闭" : $"{s.BackgroundBlur:0} DIP";
+        BackgroundBlurHint.Text = s.BackgroundBlur <= 0.01
+            ? "0：直接关闭背景模糊，不再采集或绘制模糊层。"
+            : "实时模糊 Dock 背后的画面；数值越大越模糊，0 可完全关闭。拖动时立即更新。";
         BackgroundTransparencyValue.Text = $"{s.BackgroundTransparency:0}%";
         BackgroundTransparencyHint.Text = s.BackgroundTransparency >= 99.5
-            ? "100%：完全隐藏 Dock 背景，只保留图标与描边。"
+            ? "100%：只去掉底色，不影响已开启的实时模糊。"
             : s.BackgroundTransparency <= 0.01
-                ? "0%：保留默认的 Acrylic 材质与底色。拖动滑杆可让背景逐渐变透明。"
-                : "Acrylic 材质与底色一起变淡，图标和描边保持清晰。100% 时只保留图标与描边。";
+                ? "0%：保留完整的深色底色；只调整底色浓度，不影响模糊程度。"
+                : "数值越高底色越淡，不影响实时模糊程度；100% 时只去掉底色。";
         ClickAmplitudeValue.Text = $"{s.ClickAmplitude:0.0} DIP";
         ClickDurationValue.Text = $"{s.ClickDurationMs:0} ms";
         ClickFeedbackHint.Text = s.ClickAmplitude <= 0.01
@@ -173,6 +178,7 @@ public sealed partial class SettingsWindow : Window
         s.PositionX = Math.Round(PosXSlider.Value);
         s.PositionY = Math.Round(PosYSlider.Value);
         s.CornerRadius = Math.Round(RadiusSlider.Value);
+        s.BackgroundBlur = Math.Round(BackgroundBlurSlider.Value);
         s.BackgroundTransparency = Math.Round(BackgroundTransparencySlider.Value);
         s.ClickAmplitude = Math.Round(ClickAmplitudeSlider.Value, 1);
         s.ClickDurationMs = Math.Round(ClickDurationSlider.Value);
@@ -190,6 +196,11 @@ public sealed partial class SettingsWindow : Window
     }
 
     private void RadiusSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        ApplySettingsFromControls();
+    }
+
+    private void BackgroundBlurSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         ApplySettingsFromControls();
     }
@@ -316,6 +327,7 @@ public sealed partial class SettingsWindow : Window
         s.PositionX = 50;
         s.PositionY = 100;
         s.CornerRadius = 38;
+        s.BackgroundBlur = BackdropBlurRenderer.DefaultBlurDip;
         s.BackgroundTransparency = 0;
         s.ClickAmplitude = 5.0;
         s.ClickDurationMs = 520;
@@ -327,6 +339,7 @@ public sealed partial class SettingsWindow : Window
         PosXSlider.Value = s.PositionX;
         PosYSlider.Value = s.PositionY;
         RadiusSlider.Value = s.CornerRadius;
+        BackgroundBlurSlider.Value = s.BackgroundBlur;
         BackgroundTransparencySlider.Value = s.BackgroundTransparency;
         ClickAmplitudeSlider.Value = s.ClickAmplitude;
         ClickDurationSlider.Value = s.ClickDurationMs;

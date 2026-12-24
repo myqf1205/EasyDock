@@ -1,4 +1,4 @@
-﻿<Window
+<Window
     x:Class="EasyDock.DockWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
@@ -21,11 +21,11 @@
               IsHitTestVisible="False"
               RenderTransformOrigin="0.5,1">
             <Grid x:Name="CapsuleHost" Height="84" VerticalAlignment="Bottom">
-                <SystemBackdropElement x:Name="CapsuleBackdrop" CornerRadius="38" Margin="1">
-                    <SystemBackdropElement.SystemBackdrop>
-                        <DesktopAcrylicBackdrop />
-                    </SystemBackdropElement.SystemBackdrop>
-                </SystemBackdropElement>
+                <!-- Live desktop capture, Gaussian-blurred in BackdropBlurRenderer. -->
+                <Image x:Name="CapsuleBlurImage"
+                       Stretch="Fill"
+                       Visibility="Collapsed"
+                       IsHitTestVisible="False" />
                 <Border x:Name="CapsuleOverlay"
                         Margin="1" CornerRadius="38"
                         Background="#30131A28"

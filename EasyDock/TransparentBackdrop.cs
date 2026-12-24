@@ -8,8 +8,8 @@ namespace EasyDock;
 /// <summary>
 /// Makes the WinUI 3 window client area genuinely transparent. The window uses a
 /// fully transparent composition color brush as its system backdrop; DWM is configured
-/// separately in DockWindow/SettingsWindow. A SystemBackdropElement inside the XAML
-/// tree supplies the rounded Desktop Acrylic capsule only.
+/// separately in DockWindow/SettingsWindow. DockWindow draws its own live, rounded
+/// blurred capsule so the blur radius can be adjusted by the user.
 /// </summary>
 public sealed class TransparentBackdrop : SystemBackdrop
 {
