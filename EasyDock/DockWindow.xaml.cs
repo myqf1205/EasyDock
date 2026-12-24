@@ -143,7 +143,7 @@ public sealed partial class DockWindow : Window
     private bool _backdropBlurErrorLogged;
 
     private sealed record BackdropBlurRequest(RectI ScreenRect, double SurfaceWidthDip, double SurfaceHeightDip,
-        double MaskLeftDip, double MaskWidthDip, double RadiusDip, double BlurDip);
+        double MaskLeftDip, double MaskWidthDip, double RadiusDip, double BlurDip, RectI[] Occluders);
 
     public IntPtr Hwnd => _hwnd;
     public bool IsSummonedOrAnimating => _mode == DockMode.Foreground || _mode == DockMode.AnimatingIn;
@@ -416,7 +416,6 @@ public sealed partial class DockWindow : Window
         bool live = _app.State.Settings.BackgroundBlur > 0.01;
         if (live)
         {
-            CapsuleBlurImage.Visibility = Visibility.Visible;
             EnsureBackdropBlurTimer();
             RefreshBackdropBlur();
         }
@@ -431,6 +430,15 @@ public sealed partial class DockWindow : Window
             _blurTextureHeight = 0;
             DiscardPendingBlurFrame();
         }
+    }
+
+    /// <summary>Hide the backdrop immediately when its layer is invalid (motion, occlusion or a popup).</summary>
+    private void HideBackdropBlurLayer()
+    {
+        Volatile.Write(ref _backdropBlurRequest, null);
+        if (CapsuleBlurImage.Visibility != Visibility.Collapsed)
+            CapsuleBlurImage.Visibility = Visibility.Collapsed;
+        DiscardPendingBlurFrame();
     }
 
     private void EnsureBackdropBlurTimer()
@@ -489,7 +497,12 @@ public sealed partial class DockWindow : Window
                 hasCaptureResources = true;
                 BlurFrame? frame = renderer.Render(request.ScreenRect, request.SurfaceWidthDip,
                     request.SurfaceHeightDip, request.MaskLeftDip, request.MaskWidthDip,
-                    request.RadiusDip, request.BlurDip);
+                    request.RadiusDip, request.BlurDip, request.Occluders);
+                if (renderer.LastFrameFullyOccluded)
+                {
+                    _ = _uiQueue.TryEnqueue(HideBackdropForFullOcclusion);
+                    continue;
+                }
                 if (frame == null) continue;
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -562,11 +575,21 @@ public sealed partial class DockWindow : Window
             _blurTexture.Invalidate();
             if (!ReferenceEquals(CapsuleBlurImage.Source, _blurTexture))
                 CapsuleBlurImage.Source = _blurTexture;
+            CapsuleBlurImage.Visibility = Visibility.Visible;
         }
         finally
         {
             frame.Return();
         }
+    }
+
+    private void HideBackdropForFullOcclusion()
+    {
+        if (_disposed || _backdropBlurRequest == null) return;
+        // The capture surface itself is completely behind windows above the
+        // Dock. Do not show a stale/invalid background; new frames keep coming
+        // and will reveal the blur again as soon as something is visible.
+        CapsuleBlurImage.Visibility = Visibility.Collapsed;
     }
 
     private void DiscardPendingBlurFrame()
@@ -621,12 +644,12 @@ public sealed partial class DockWindow : Window
         // Wait until it rests so captured pixels line up 1:1 with the backdrop.
         if (_iconMenuOpen || (_mode != DockMode.Bottom && _mode != DockMode.Foreground))
         {
-            Volatile.Write(ref _backdropBlurRequest, null);
+            HideBackdropBlurLayer();
             return;
         }
         if (!NativeMethods.GetWindowRect(_hwnd, out var window))
         {
-            Volatile.Write(ref _backdropBlurRequest, null);
+            HideBackdropBlurLayer();
             return;
         }
 
@@ -634,7 +657,7 @@ public sealed partial class DockWindow : Window
         int surfaceWidth = window.Right - window.Left;
         if (maskWidthDip <= 1 || CapsuleHeight <= 1 || surfaceWidth < 2)
         {
-            Volatile.Write(ref _backdropBlurRequest, null);
+            HideBackdropBlurLayer();
             return;
         }
         double scale = NativeMethods.GetDpiForWindow(_hwnd) / 96.0;
@@ -647,10 +670,16 @@ public sealed partial class DockWindow : Window
         int top = window.Bottom - height;
         double surfaceWidthDip = surfaceWidth / scale;
         double radius = Math.Min(_app.State.Settings.CornerRadius, CapsuleHeight / 2.0);
+        // Windows above the Dock in the desktop Z order are not part of its
+        // background. Pass their visible rectangles to the renderer so it can
+        // replace those samples from unobstructed neighbours before blurring;
+        // upper-window colors can then never bleed through the blur kernel.
+        RectI[] occluders = BackdropOcclusion.GetUpperOccluders(
+            _hwnd, new RectI(left, top, left + surfaceWidth, top + height));
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
             new RectI(left, top, left + surfaceWidth, top + height),
             surfaceWidthDip, CapsuleHeight, _currentCapsuleLeftDip, maskWidthDip,
-            radius, _app.State.Settings.BackgroundBlur));
+            radius, _app.State.Settings.BackgroundBlur, occluders));
     }
 
     /// <summary>Apply live icon-size / spacing / magnification changes without rebuilding bitmaps.</summary>
@@ -884,6 +913,7 @@ public sealed partial class DockWindow : Window
 
     private void PlayPopInVisual()
     {
+        HideBackdropBlurLayer();
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
         var compositor = visual.Compositor;
         visual.CenterPoint = new Vector3((float)(AnimatedRoot.Width * 0.5), (float)AnimatedRoot.Height, 0f);
@@ -912,6 +942,7 @@ public sealed partial class DockWindow : Window
     /// <summary>The original focus-loss retract: shrink, fade and drop away.</summary>
     private void PlaySinkVisual()
     {
+        HideBackdropBlurLayer();
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
         var compositor = visual.Compositor;
         visual.CenterPoint = new Vector3((float)(AnimatedRoot.Width * 0.5), (float)AnimatedRoot.Height, 0f);
@@ -1202,6 +1233,7 @@ public sealed partial class DockWindow : Window
 
     private void CompleteSink()
     {
+        HideBackdropBlurLayer();
         StopSlideTimer();
         ResetVisualState();
         _mode = DockMode.Bottom;
@@ -1922,7 +1954,7 @@ public sealed partial class DockWindow : Window
         settings.Click += (_, _) => _app.ShowSettings();
         menu.Items.Add(settings);
         _iconMenuOpen = true;
-        Volatile.Write(ref _backdropBlurRequest, null);
+        HideBackdropBlurLayer();
         _foregroundLostSince = 0;
         menu.Closed += (_, _) =>
         {

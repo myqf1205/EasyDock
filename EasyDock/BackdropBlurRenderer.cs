@@ -56,6 +56,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private int _captureWidth;
     private int _captureHeight;
     private byte[] _capture = Array.Empty<byte>();
+    private byte[] _blocked = Array.Empty<byte>();
+    private byte[] _rowHasVisible = Array.Empty<byte>();
     private byte[] _work = Array.Empty<byte>();
     private byte[] _scratch = Array.Empty<byte>();
     private byte[] _output = Array.Empty<byte>();
@@ -76,14 +78,19 @@ internal sealed class BackdropBlurRenderer : IDisposable
         _hwnd = hwnd;
     }
 
+    /// <summary>True when the last Render found no unobstructed capture pixels.</summary>
+    public bool LastFrameFullyOccluded { get; private set; }
+
     /// <summary>
     /// Render one frame. Returns null when the requested rectangle is outside
     /// the virtual screen (for example during the off-screen slide-in frame).
     /// </summary>
     public BlurFrame? Render(RectI screenRect, double surfaceWidthDip, double surfaceHeightDip,
-        double maskLeftDip, double maskWidthDip, double cornerRadiusDip, double blurDip)
+        double maskLeftDip, double maskWidthDip, double cornerRadiusDip, double blurDip,
+        RectI[] occluders)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        LastFrameFullyOccluded = false;
         if (screenRect.Width < 2 || screenRect.Height < 2 || surfaceWidthDip < 2 || surfaceHeightDip < 2)
             return null;
 
@@ -97,6 +104,12 @@ internal sealed class BackdropBlurRenderer : IDisposable
             return null;
 
         if (!Capture(screenRect)) return null;
+        if (!ApplyOccluders(screenRect, occluders))
+        {
+            LastFrameFullyOccluded = true;
+            _hasBlurredFrame = false;
+            return null;
+        }
         ulong captureHash = CaptureHash(screenRect.Width, screenRect.Height);
         bool sameBlurredFrame = _hasBlurredFrame &&
             surfaceWidthDip == _lastSurfaceWidthDip &&
@@ -181,6 +194,93 @@ internal sealed class BackdropBlurRenderer : IDisposable
             Array.Clear(_capture);
             _capture = Array.Empty<byte>();
         }
+        _blocked = Array.Empty<byte>();
+        _rowHasVisible = Array.Empty<byte>();
+    }
+
+    /// <summary>
+    /// Replace samples covered by windows above the Dock with the nearest
+    /// unobstructed desktop pixels. Occluded regions are not visible anyway,
+    /// but without this fill their colors would bleed into the visible capsule
+    /// through the blur kernel. Returns false when nothing is unobstructed.
+    /// </summary>
+    private bool ApplyOccluders(RectI surface, RectI[] occluders)
+    {
+        if (occluders.Length == 0) return true;
+        int width = _captureWidth;
+        int height = _captureHeight;
+        int pixelCount = width * height;
+        _blocked.AsSpan(0, pixelCount).Clear();
+        foreach (RectI clip in occluders)
+        {
+            int x0 = Math.Clamp(clip.Left - surface.Left, 0, width);
+            int x1 = Math.Clamp(clip.Right - surface.Left, 0, width);
+            int y0 = Math.Clamp(clip.Top - surface.Top, 0, height);
+            int y1 = Math.Clamp(clip.Bottom - surface.Top, 0, height);
+            if (x1 <= x0 || y1 <= y0) continue;
+            for (int y = y0; y < y1; ++y)
+                _blocked.AsSpan(y * width + x0, x1 - x0).Fill(1);
+        }
+
+        int firstGoodRow = -1;
+        for (int y = 0; y < height; ++y)
+        {
+            int row = y * width;
+            ReadOnlySpan<byte> blockedRow = _blocked.AsSpan(row, width);
+            int firstClear = -1;
+            for (int x = 0; x < width; ++x)
+            {
+                if (blockedRow[x] == 0)
+                {
+                    firstClear = x;
+                    break;
+                }
+            }
+            if (firstClear < 0)
+            {
+                _rowHasVisible[y] = 0;
+                continue;
+            }
+            _rowHasVisible[y] = 1;
+            if (firstGoodRow < 0) firstGoodRow = y;
+            for (int x = 0; x < firstClear; ++x) CopyCapturePixel(row, firstClear, x);
+            int lastClear = firstClear;
+            for (int x = firstClear + 1; x < width; ++x)
+            {
+                if (blockedRow[x] == 0) lastClear = x;
+                else CopyCapturePixel(row, lastClear, x);
+            }
+        }
+
+        if (firstGoodRow < 0)
+        {
+            Array.Clear(_capture, 0, _capture.Length);
+            return false;
+        }
+        int stride = width * 4;
+        int lastGoodRow = firstGoodRow;
+        for (int y = firstGoodRow + 1; y < height; ++y)
+        {
+            if (_rowHasVisible[y] != 0)
+            {
+                lastGoodRow = y;
+                continue;
+            }
+            Buffer.BlockCopy(_capture, lastGoodRow * stride, _capture, y * stride, stride);
+        }
+        for (int y = firstGoodRow - 1; y >= 0; --y)
+            Buffer.BlockCopy(_capture, firstGoodRow * stride, _capture, y * stride, stride);
+        return true;
+    }
+
+    private void CopyCapturePixel(int row, int sourceX, int targetX)
+    {
+        int source = (row + sourceX) * 4;
+        int target = (row + targetX) * 4;
+        _capture[target] = _capture[source];
+        _capture[target + 1] = _capture[source + 1];
+        _capture[target + 2] = _capture[source + 2];
+        _capture[target + 3] = _capture[source + 3];
     }
 
     private ulong CaptureHash(int width, int height)
@@ -230,6 +330,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
             _captureWidth = width;
             _captureHeight = height;
             _capture = new byte[width * height * 4];
+            _blocked = new byte[width * height];
+            _rowHasVisible = new byte[height];
         }
 
         IntPtr screenDc = GetDC(IntPtr.Zero);
