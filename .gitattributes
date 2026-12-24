@@ -3,4 +3,5 @@
 *.ico binary
 *.exe binary
 *.zip binary
+*.ttf binary
 *.iss text eol=crlf

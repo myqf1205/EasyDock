@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'EasyDock.Installer\EasyDock.Installer.csproj'
-$payload = Join-Path $root 'dist\EasyDock-Setup-1.0.1-beta.exe'
+$payload = Join-Path $root 'dist\EasyDock-Setup-1.0.2-beta.exe'
 if (-not (Test-Path -LiteralPath $payload)) {
     throw "Missing Inno Setup backend: $payload"
 }
@@ -23,13 +23,13 @@ dotnet publish $project -c Release -r win-x64 --self-contained true `
     -o $publishDir --nologo -v:minimal
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-$exe = Join-Path $publishDir 'EasyDock-WinUI3-Setup-1.0.1-beta.exe'
+$exe = Join-Path $publishDir 'EasyDock-WinUI3-Setup-1.0.2-beta.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "Published WinUI installer not found: $exe" }
-$target = Join-Path $root 'dist\EasyDock-WinUI3-Setup-1.0.1-beta.exe'
+$target = Join-Path $root 'dist\EasyDock-WinUI3-Setup-1.0.2-beta.exe'
 Copy-Item -LiteralPath $exe -Destination $target -Force
 Write-Host ("WinUI installer: {0} ({1:N0} bytes)" -f $target, (Get-Item -LiteralPath $target).Length)
 if ($args -contains '-CopyToDesktop') {
     $desktop = [Environment]::GetFolderPath('Desktop')
-    Copy-Item -LiteralPath $target -Destination (Join-Path $desktop 'EasyDock-WinUI3-Setup-1.0.1-beta.exe') -Force
+    Copy-Item -LiteralPath $target -Destination (Join-Path $desktop 'EasyDock-WinUI3-Setup-1.0.2-beta.exe') -Force
     Write-Host "Copied to $desktop"
 }

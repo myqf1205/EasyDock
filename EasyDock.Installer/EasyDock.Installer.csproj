@@ -6,7 +6,7 @@
     <RootNamespace>EasyDock.Installer</RootNamespace>
     <!-- Must match the delivered EXE name: renaming a single-file WinUI 3 EXE
          breaks its unpackaged XAML resource lookup. -->
-    <AssemblyName>EasyDock-WinUI3-Setup-1.0.1-beta</AssemblyName>
+    <AssemblyName>EasyDock-WinUI3-Setup-1.0.2-beta</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platforms>x64</Platforms>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
@@ -22,10 +22,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.0.1-beta</Version>
-    <InformationalVersion>1.0.1-beta</InformationalVersion>
-    <FileVersion>1.0.1.0</FileVersion>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <Version>1.0.2-beta</Version>
+    <InformationalVersion>1.0.2-beta</InformationalVersion>
+    <FileVersion>1.0.2.0</FileVersion>
+    <AssemblyVersion>1.0.2.0</AssemblyVersion>
     <Product>EasyDock Installer</Product>
     <AssemblyTitle>EasyDock Setup</AssemblyTitle>
     <Description>EasyDock Setup</Description>
@@ -36,7 +37,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- The stable, AppId-bearing Inno Setup package is the silent backend. -->
-    <EmbeddedResource Include="..\dist\EasyDock-Setup-1.0.1-beta.exe"
+    <EmbeddedResource Include="..\dist\EasyDock-Setup-1.0.2-beta.exe"
                       Link="Payload\EasyDock-Setup-inner.exe"
                       LogicalName="EasyDock.SetupPayload.exe" />
   </ItemGroup>

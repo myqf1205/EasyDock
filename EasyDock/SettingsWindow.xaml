@@ -25,7 +25,7 @@
                 </Border>
                 <Border Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1"
                         CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                    <TextBlock Text="v1.0.1-beta" FontSize="11" Foreground="#CCFFFFFF" />
+                    <TextBlock Text="v1.0.2-beta" FontSize="11" Foreground="#CCFFFFFF" />
                 </Border>
             </StackPanel>
         </Grid>
@@ -36,7 +36,12 @@
                  CanDragTabs="False"
                  TabWidthMode="SizeToContent"
                  SelectedIndex="0"
+                 FontFamily="{StaticResource AppFontFamily}"
                  Background="Transparent">
+            <TabView.Resources>
+                <!-- WinUI's default tab header is 12px; use 15px for easier scanning. -->
+                <x:Double x:Key="TabViewItemHeaderFontSize">15</x:Double>
+            </TabView.Resources>
             <TabViewItem x:Name="BasicTab" Header="基本" IsClosable="False"
                          AutomationProperties.Name="基本">
                 <ScrollViewer VerticalScrollBarVisibility="Auto"
@@ -69,7 +74,7 @@
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="配置文件与数据" FontSize="18" FontWeight="SemiBold" Foreground="White" />
-                                <TextBlock x:Name="ConfigPathText" TextWrapping="Wrap" FontFamily="Consolas"
+                                <TextBlock x:Name="ConfigPathText" TextWrapping="Wrap"
                                            FontSize="12" Opacity="0.85" Foreground="White" />
                                 <TextBlock Text="快捷方式会复制到 %LOCALAPPDATA%\EasyDock\shortcuts 并改为引用副本，删除原快捷方式不影响 Dock。配置文件包含全部设置和有序列图标列表，只保存在 AppData 的独立目录里。"
                                            TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="White" />
@@ -94,6 +99,8 @@
                                            TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="White" />
                             </StackPanel>
                         </Border>
+                        <TextBlock Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
+                                   TextWrapping="Wrap" Opacity="0.55" FontSize="12" Foreground="White" />
                     </StackPanel>
                 </ScrollViewer>
             </TabViewItem>

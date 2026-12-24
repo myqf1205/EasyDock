@@ -10,7 +10,7 @@
                         <FontIcon Glyph="&#xE896;" FontSize="30" />
                         <TextBlock Text="EasyDock" FontSize="30" FontWeight="SemiBold" />
                     </StackPanel>
-                    <TextBlock Text="WinUI 3 安装向导 · 版本 v1.0.1-beta" Opacity="0.7" />
+                    <TextBlock Text="WinUI 3 安装向导 · 版本 v1.0.2-beta" Opacity="0.7" />
                 </StackPanel>
 
                 <StackPanel x:Name="SetupView" Spacing="14" MaxWidth="760" HorizontalAlignment="Left">

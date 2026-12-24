@@ -4,7 +4,7 @@ EasyDock 是一款面向 Windows 桌面的图标 Dock。它常驻托盘，可用
 
 **English** — EasyDock is a native Windows desktop dock built with C# / .NET 10 and WinUI 3. It stays in the tray and can be summoned with the mouse or a double-tap of Right Ctrl. It supports hover magnification, click feedback, drag reordering, drag-in from File Explorer, auto-start, managed shortcuts, and JSON configuration.
 
-当前版本：**v1.0.1-beta**
+当前版本：**v1.0.2-beta**
 
 ![EasyDock 主界面](docs/dock.png)
 
@@ -14,19 +14,19 @@ EasyDock 是一款面向 Windows 桌面的图标 Dock。它常驻托盘，可用
 
 | 文件 | 说明 |
 |---|---|
-| [EasyDock-WinUI3-Setup-1.0.1-beta.exe](https://github.com/myqf1205/EasyDock/releases/download/v1.0.1-beta/EasyDock-WinUI3-Setup-1.0.1-beta.exe) | **推荐**。WinUI 3 安装向导，可选择安装目录、开机自启和安装后立即启动。 |
-| [EasyDock-Setup-1.0.1-beta.exe](https://github.com/myqf1205/EasyDock/releases/download/v1.0.1-beta/EasyDock-Setup-1.0.1-beta.exe) | 标准 Inno Setup 安装程序，适合静默安装或命令行部署。 |
-| [EasyDock-1.0.1-beta-portable-win-x64.zip](https://github.com/myqf1205/EasyDock/releases/download/v1.0.1-beta/EasyDock-1.0.1-beta-portable-win-x64.zip) | 绿色版，解压后直接运行，无需安装。 |
+| [EasyDock-WinUI3-Setup-1.0.2-beta.exe](https://github.com/myqf1205/EasyDock/releases/download/v1.0.2-beta/EasyDock-WinUI3-Setup-1.0.2-beta.exe) | **推荐**。WinUI 3 安装向导，可选择安装目录、开机自启和安装后立即启动。 |
+| [EasyDock-Setup-1.0.2-beta.exe](https://github.com/myqf1205/EasyDock/releases/download/v1.0.2-beta/EasyDock-Setup-1.0.2-beta.exe) | 标准 Inno Setup 安装程序，适合静默安装或命令行部署。 |
+| [EasyDock-1.0.2-beta-portable-win-x64.zip](https://github.com/myqf1205/EasyDock/releases/download/v1.0.2-beta/EasyDock-1.0.2-beta-portable-win-x64.zip) | 绿色版，解压后直接运行，无需安装。 |
 
-三个发布文件由同一份应用输出打包，均不包含用户数据，可从 [GitHub Releases](https://github.com/myqf1205/EasyDock/releases/tag/v1.0.1-beta) 下载。
+三个发布文件由同一份应用输出打包，均不包含用户数据，可从 [GitHub Releases](https://github.com/myqf1205/EasyDock/releases/tag/v1.0.2-beta) 下载。
 
 ### 校验值
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| `EasyDock-Setup-1.0.1-beta.exe` | 66,863,648 | `CDFD026A90F979202A61A7921657E63AA7983C5D5FB034989B33736BB23282E2` |
-| `EasyDock-WinUI3-Setup-1.0.1-beta.exe` | 163,139,264 | `53BDDECBBCD75F5939EEAD4DE99FF24711C1FE4356B7C457864798EC59831CCA` |
-| `EasyDock-1.0.1-beta-portable-win-x64.zip` | 95,334,479 | `4670A82AEA6CD70D44922E07E5CACAEAD39F35D1DD60B1718697442BFC290B99` |
+| `EasyDock-Setup-1.0.2-beta.exe` | 71,713,422 | `EA3CB6025F9B1A1E0D8B0A0828F6945B1C20F9645180304F61EDB49D89587BEF` |
+| `EasyDock-WinUI3-Setup-1.0.2-beta.exe` | 167,989,438 | `5AB18E66D0109D20A1266088544435715F8A8F39C09D01B36A25C858F6284828` |
+| `EasyDock-1.0.2-beta-portable-win-x64.zip` | 100,901,197 | `A40015953791E1F5C1A6C1D83A89E5D8E21887E89CB9828A2FB38A0B1E9384C5` |
 
 ## 系统要求
 
@@ -38,7 +38,7 @@ EasyDock 是一款面向 Windows 桌面的图标 Dock。它常驻托盘，可用
 
 ### WinUI 3 安装向导（推荐）
 
-1. 运行 `EasyDock-WinUI3-Setup-1.0.1-beta.exe`。
+1. 运行 `EasyDock-WinUI3-Setup-1.0.2-beta.exe`。
 2. 选择安装目录。默认是 `%LOCALAPPDATA%\Programs\EasyDock`，也可以浏览其他可写目录。
 3. 按需勾选“登录 Windows 后自动启动 EasyDock”和“安装完成后立即启动 EasyDock”，然后点击“安装”。
 4. 完成后点击“完成”。开始菜单会创建 `EasyDock` 文件夹，包含 EasyDock 与卸载快捷方式。
@@ -47,12 +47,12 @@ EasyDock 是一款面向 Windows 桌面的图标 Dock。它常驻托盘，可用
 
 ### 标准安装程序
 
-交互安装：双击 `EasyDock-Setup-1.0.1-beta.exe`，按中文向导操作。完成页可勾选立即启动和开机自启。
+交互安装：双击 `EasyDock-Setup-1.0.2-beta.exe`，按中文向导操作。完成页可勾选立即启动和开机自启。
 
 静默安装示例：
 
 ```powershell
-.\EasyDock-Setup-1.0.1-beta.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\EasyDock"
+.\EasyDock-Setup-1.0.2-beta.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\EasyDock"
 ```
 
 静默安装不会自动启动 EasyDock。需要开机自启时，安装后执行：
@@ -65,7 +65,7 @@ EasyDock 是一款面向 Windows 桌面的图标 Dock。它常驻托盘，可用
 
 ### 绿色版
 
-解压 `EasyDock-1.0.1-beta-portable-win-x64.zip`，进入 `EasyDock` 文件夹并双击 `EasyDock.exe`。请保留整个文件夹，不能只复制 exe。绿色版不创建卸载项或快捷方式，数据仍保存在 AppData，不写入解压目录。
+解压 `EasyDock-1.0.2-beta-portable-win-x64.zip`，进入 `EasyDock` 文件夹并双击 `EasyDock.exe`。请保留整个文件夹，不能只复制 exe。绿色版不创建卸载项或快捷方式，数据仍保存在 AppData，不写入解压目录。
 
 ## 使用
 
@@ -87,7 +87,7 @@ EasyDock 是一款面向 Windows 桌面的图标 Dock。它常驻托盘，可用
 - **配置与数据**：导出配置、导入配置、打开配置文件夹、恢复默认设置、清空全部数据。
 - **底栏**：显示 Dock、仅恢复默认设置、退出 EasyDock。
 
-版本号显示在设置窗口标题栏的版本徽标中，为 `v1.0.1-beta`。
+版本号显示在设置窗口标题栏的版本徽标中，为 `v1.0.2-beta`。
 
 ## 数据与快捷方式
 
@@ -162,7 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-winui-installer.ps1
 ```
 
-应用可执行文件与安装程序的产品版本为 `1.0.1-beta`。Windows 的数值文件版本字段按系统要求使用 `1.0.1.0`。
+应用可执行文件与安装程序的产品版本为 `1.0.2-beta`。Windows 的数值文件版本字段按系统要求使用 `1.0.2.0`。
 
 ## 源码结构
 
@@ -179,3 +179,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-winui-inst
 ## 许可
 
 本项目采用 GNU General Public License v3.0，详见 [LICENSE](LICENSE)。
+
+界面字体使用随程序分发的 HarmonyOS Sans SC；字体版权与许可条款见 [字体 LICENSE.txt](EasyDock/Assets/Fonts/LICENSE.txt)。

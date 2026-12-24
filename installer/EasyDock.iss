@@ -4,7 +4,7 @@
 ; Keep this file UTF-8 with BOM so the Chinese wizard text is read correctly.
 
 #define MyAppName "EasyDock"
-#define MyAppVersion "1.0.1-beta"
+#define MyAppVersion "1.0.2-beta"
 #define MyAppPublisher "EasyDock"
 #define MyAppExeName "EasyDock.exe"
 
@@ -37,10 +37,10 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
-VersionInfoVersion=1.0.1.0
+VersionInfoVersion=1.0.2.0
 VersionInfoTextVersion={#MyAppVersion}
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=1.0.1.0
+VersionInfoProductVersion=1.0.2.0
 VersionInfoProductTextVersion={#MyAppVersion}
 VersionInfoDescription=EasyDock Setup
 VersionInfoCompany={#MyAppPublisher}
