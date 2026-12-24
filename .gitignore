@@ -1,0 +1,11 @@
+# Build outputs
+**/bin/
+**/obj/
+.vs/
+*.user
+
+# Local release staging: publish these files as GitHub Release assets, not Git objects
+/dist/
+
+# Local-only workspace data
+.Github/
