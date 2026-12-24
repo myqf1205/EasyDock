@@ -7,6 +7,32 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- Shared light/dark palette. Dock and Settings switch together via
+                 FrameworkElement.RequestedTheme, including "follow Windows". -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="EasyDockSettingsWindowBackgroundBrush" Color="#FF1B1C20" />
+                    <SolidColorBrush x:Key="EasyDockPrimaryTextBrush" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="EasyDockSecondaryTextBrush" Color="#CCFFFFFF" />
+                    <SolidColorBrush x:Key="EasyDockMutedTextBrush" Color="#B8DCE4F0" />
+                    <SolidColorBrush x:Key="EasyDockSurfaceBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="EasyDockSurfaceBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="EasyDockDividerBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="EasyDockFooterBrush" Color="#1A0B1220" />
+                    <SolidColorBrush x:Key="EasyDockAccentBadgeBrush" Color="#3379C2FF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="EasyDockSettingsWindowBackgroundBrush" Color="#FFF3F4F6" />
+                    <SolidColorBrush x:Key="EasyDockPrimaryTextBrush" Color="#FF1B1C1F" />
+                    <SolidColorBrush x:Key="EasyDockSecondaryTextBrush" Color="#CC242A33" />
+                    <SolidColorBrush x:Key="EasyDockMutedTextBrush" Color="#B8252D38" />
+                    <SolidColorBrush x:Key="EasyDockSurfaceBrush" Color="#B8FFFFFF" />
+                    <SolidColorBrush x:Key="EasyDockSurfaceBorderBrush" Color="#24000000" />
+                    <SolidColorBrush x:Key="EasyDockDividerBrush" Color="#24000000" />
+                    <SolidColorBrush x:Key="EasyDockFooterBrush" Color="#B8F7F8FA" />
+                    <SolidColorBrush x:Key="EasyDockAccentBadgeBrush" Color="#FF1D6FD8" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
             <!-- Bundled with the app so EasyDock does not depend on the font
                  being installed on the user's PC. -->
             <FontFamily x:Key="AppFontFamily">ms-appx:///Assets/Fonts/HarmonyOS_Sans_SC_Regular.ttf#HarmonyOS Sans SC</FontFamily>

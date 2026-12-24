@@ -36,7 +36,7 @@ public sealed partial class DockWindow : Window
     public const double HoverReservePerSideFactor = HoverWeightSumBound / 2.0 * HoverSpringOvershootFactor;
     private const int SummonMotionDurationMs = 440;
     private const int SummonOpacityDurationMs = 360;
-    private const int BlurFrameIntervalMs = 50;
+    private const int BlurFrameIntervalMs = 33;
     private const double SummonScaleOvershootFraction = 0.64;
     private const double SummonOpacityPeakFraction = 0.45;
     private const nuint SubclassId = 0x414C5048; // "ALPH"
@@ -85,6 +85,7 @@ public sealed partial class DockWindow : Window
     private readonly SolidColorBrush _normalBorderBrush = new(Windows.UI.Color.FromArgb(0x52, 255, 255, 255));
     private readonly SolidColorBrush _accentBorderBrush = new(Windows.UI.Color.FromArgb(0xD0, 121, 194, 255));
     private readonly SolidColorBrush _capsuleOverlayBrush = new(Windows.UI.Color.FromArgb(0x30, 0x13, 0x1A, 0x28));
+    private readonly SolidColorBrush _iconFallbackBrush = new(Windows.UI.Color.FromArgb(255, 255, 255, 255));
     private readonly Dictionary<string, double> _emptyCenters = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly List<IconView> _iconViews = new();
@@ -141,8 +142,8 @@ public sealed partial class DockWindow : Window
     private int _blurTextureHeight;
     private bool _backdropBlurErrorLogged;
 
-    private sealed record BackdropBlurRequest(RectI ScreenRect, double WidthDip, double HeightDip,
-        double RadiusDip, double BlurDip);
+    private sealed record BackdropBlurRequest(RectI ScreenRect, double SurfaceWidthDip, double SurfaceHeightDip,
+        double MaskLeftDip, double MaskWidthDip, double RadiusDip, double BlurDip);
 
     public IntPtr Hwnd => _hwnd;
     public bool IsSummonedOrAnimating => _mode == DockMode.Foreground || _mode == DockMode.AnimatingIn;
@@ -191,10 +192,11 @@ public sealed partial class DockWindow : Window
 
         Activated += DockWindow_Activated;
         Closed += DockWindow_Closed;
+        RootGrid.ActualThemeChanged += (_, _) => UpdateThemePalette();
 
         UpdateLayoutFit();
         UpdateCornerRadius();
-        UpdateBackgroundAppearance();
+        ApplyAppearanceTheme();
         RebuildIcons(animate: false, oldCenters: null);
         _app.Log("Dock hwnd=0x" + _hwnd.ToInt64().ToString("X") + " chrome configured style=0x" +
                  NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_STYLE).ToInt64().ToString("X"));
@@ -269,6 +271,7 @@ public sealed partial class DockWindow : Window
         IconsCanvas.Height = WindowHeightDip;
         OverlayCanvas.Width = widthDip;
         OverlayCanvas.Height = WindowHeightDip;
+        CapsuleBlurImage.Height = CapsuleHeight;
         CapsuleHost.Height = CapsuleHeight;
         EmptyHint.Height = CapsuleHeight;
         // Resting capsule is centred inside the full window; the space on both
@@ -362,6 +365,38 @@ public sealed partial class DockWindow : Window
         DropSlotIndicator.CornerRadius = new CornerRadius(Math.Max(2, Math.Min(r - 8, (CapsuleHeight - 12) / 2.0)));
     }
 
+    private void ApplyAppearanceTheme()
+    {
+        ElementTheme requested = AppTheme.ToElementTheme(_app.State.Settings.ThemeMode);
+        if (RootGrid.RequestedTheme != requested) RootGrid.RequestedTheme = requested;
+        UpdateThemePalette();
+    }
+
+    /// <summary>
+    /// Update the small set of non-XAML theme colors (glass tint, outline and
+    /// fallback glyph). Called both when the setting changes and by
+    /// ActualThemeChanged when "follow Windows" observes a system theme switch.
+    /// </summary>
+    private void UpdateThemePalette()
+    {
+        bool light = RootGrid.ActualTheme == ElementTheme.Light;
+        if (light)
+        {
+            _normalBorderBrush.Color = Windows.UI.Color.FromArgb(0x4D, 0x10, 0x18, 0x24);
+            _accentBorderBrush.Color = Windows.UI.Color.FromArgb(0xE0, 0x00, 0x6C, 0xBE);
+            _iconFallbackBrush.Color = Windows.UI.Color.FromArgb(255, 27, 28, 31);
+        }
+        else
+        {
+            _normalBorderBrush.Color = Windows.UI.Color.FromArgb(0x52, 255, 255, 255);
+            _accentBorderBrush.Color = Windows.UI.Color.FromArgb(0xD0, 121, 194, 255);
+            _iconFallbackBrush.Color = Windows.UI.Color.FromArgb(255, 255, 255, 255);
+        }
+        CapsuleOverlay.BorderBrush = _externalDragOver ? _accentBorderBrush : _normalBorderBrush;
+        DropSlotIndicator.BorderBrush = _accentBorderBrush;
+        UpdateBackgroundAppearance();
+    }
+
     /// <summary>
     /// Keep the live blurred backdrop at full strength and let the transparency
     /// slider fade only the tinted glass overlay. Blur amount therefore changes
@@ -371,9 +406,11 @@ public sealed partial class DockWindow : Window
     {
         double transparency = Math.Clamp(_app.State.Settings.BackgroundTransparency, 0, 100);
         double opacity = 1.0 - transparency / 100.0;
+        bool light = RootGrid.ActualTheme == ElementTheme.Light;
         CapsuleOverlay.Background = _capsuleOverlayBrush;
-        _capsuleOverlayBrush.Color = Windows.UI.Color.FromArgb(
-            (byte)Math.Round(0x30 * opacity), 0x13, 0x1A, 0x28);
+        _capsuleOverlayBrush.Color = light
+            ? Windows.UI.Color.FromArgb((byte)Math.Round(0xE6 * opacity), 0xF7, 0xF9, 0xFC)
+            : Windows.UI.Color.FromArgb((byte)Math.Round(0x30 * opacity), 0x13, 0x1A, 0x28);
         CapsuleBlurImage.Opacity = 1.0;
 
         bool live = _app.State.Settings.BackgroundBlur > 0.01;
@@ -450,7 +487,8 @@ public sealed partial class DockWindow : Window
                 }
 
                 hasCaptureResources = true;
-                BlurFrame? frame = renderer.Render(request.ScreenRect, request.WidthDip, request.HeightDip,
+                BlurFrame? frame = renderer.Render(request.ScreenRect, request.SurfaceWidthDip,
+                    request.SurfaceHeightDip, request.MaskLeftDip, request.MaskWidthDip,
                     request.RadiusDip, request.BlurDip);
                 if (frame == null) continue;
                 if (cancellationToken.IsCancellationRequested)
@@ -592,21 +630,26 @@ public sealed partial class DockWindow : Window
             return;
         }
 
-        double widthDip = _currentCapsuleWidthDip;
-        if (widthDip <= 1 || CapsuleHeight <= 1)
+        double maskWidthDip = _currentCapsuleWidthDip;
+        int surfaceWidth = window.Right - window.Left;
+        if (maskWidthDip <= 1 || CapsuleHeight <= 1 || surfaceWidth < 2)
         {
             Volatile.Write(ref _backdropBlurRequest, null);
             return;
         }
         double scale = NativeMethods.GetDpiForWindow(_hwnd) / 96.0;
         if (!double.IsFinite(scale) || scale <= 0) scale = _app.GetSelectedMonitor().Scale;
-        int width = Math.Max(2, (int)Math.Round(widthDip * scale));
+        // Capture the entire window width once and keep its coordinates fixed.
+        // The capsule is only an alpha mask over this surface; hover expansion
+        // reveals more of the same blurred pixels instead of stretching them.
         int height = Math.Max(2, (int)Math.Round(CapsuleHeight * scale));
-        int left = window.Left + (int)Math.Round(_currentCapsuleLeftDip * scale);
+        int left = window.Left;
         int top = window.Bottom - height;
+        double surfaceWidthDip = surfaceWidth / scale;
         double radius = Math.Min(_app.State.Settings.CornerRadius, CapsuleHeight / 2.0);
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
-            new RectI(left, top, left + width, top + height), widthDip, CapsuleHeight,
+            new RectI(left, top, left + surfaceWidth, top + height),
+            surfaceWidthDip, CapsuleHeight, _currentCapsuleLeftDip, maskWidthDip,
             radius, _app.State.Settings.BackgroundBlur));
     }
 
@@ -715,7 +758,7 @@ public sealed partial class DockWindow : Window
         _app.Log("Dock settings changed");
         UpdateLayoutFit();
         UpdateCornerRadius();
-        UpdateBackgroundAppearance();
+        ApplyAppearanceTheme();
         ApplyMetricsToIconViews();
         if (_mode == DockMode.Bottom || _mode == DockMode.Foreground)
         {
@@ -754,7 +797,7 @@ public sealed partial class DockWindow : Window
         _clickEffects.Clear();
         UpdateLayoutFit();
         UpdateCornerRadius();
-        UpdateBackgroundAppearance();
+        ApplyAppearanceTheme();
         RebuildIcons(animate: false, oldCenters: null);
         ApplyLayoutAndGeometry();
         _app.Log("Dock reloaded from state items=" + _app.State.Items.Count);
@@ -1326,7 +1369,7 @@ public sealed partial class DockWindow : Window
                     Text = "?",
                     FontSize = Math.Max(14, Math.Round(IconBase * 0.555)),
                     FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+                    Foreground = _iconFallbackBrush,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 };

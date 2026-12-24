@@ -31,4 +31,12 @@ public sealed class TransparentBackdrop : SystemBackdrop
         base.OnTargetDisconnected(disconnectedTarget);
         disconnectedTarget.SystemBackdrop = null;
     }
+
+    // The transparent brush does not depend on theme or system material
+    // configuration. Ignoring this callback also avoids a WinUI crash when the
+    // user switches the Dock between dark, light and system appearance.
+    protected override void OnDefaultSystemBackdropConfigurationChanged(
+        ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
+    {
+    }
 }

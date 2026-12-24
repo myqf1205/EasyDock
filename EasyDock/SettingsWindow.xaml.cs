@@ -17,13 +17,17 @@ public sealed partial class SettingsWindow : Window
     {
         _app = app;
         InitializeComponent();
-        SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         _hwnd = WindowNative.GetWindowHandle(this);
         Title = "EasyDock 设置";
         try { AppWindow.Title = "EasyDock 设置"; } catch { }
-        ConfigureTitleBar();
+        RootGrid.ActualThemeChanged += (_, _) =>
+        {
+            ConfigureTitleBar();
+            UpdateThemeModeHint();
+        };
+        ApplyAppearanceTheme();
         NativeMethods.UpdateExStyle(_hwnd, NativeMethods.WS_EX_TOOLWINDOW, 0);
 
         var monitor = _app.GetSelectedMonitor();
@@ -51,14 +55,25 @@ public sealed partial class SettingsWindow : Window
         {
             var titleBar = AppWindow.TitleBar;
             var transparent = Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            bool light = RootGrid.ActualTheme == ElementTheme.Light;
+            var foreground = light
+                ? Windows.UI.Color.FromArgb(255, 24, 24, 24)
+                : Windows.UI.Color.FromArgb(255, 255, 255, 255);
+            var inactiveForeground = light
+                ? Windows.UI.Color.FromArgb(180, 24, 24, 24)
+                : Windows.UI.Color.FromArgb(210, 255, 255, 255);
             titleBar.ButtonBackgroundColor = transparent;
             titleBar.ButtonInactiveBackgroundColor = transparent;
-            titleBar.ButtonForegroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255);
-            titleBar.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(210, 255, 255, 255);
-            titleBar.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(36, 255, 255, 255);
-            titleBar.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(56, 255, 255, 255);
-            titleBar.ButtonHoverForegroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255);
-            titleBar.ButtonPressedForegroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255);
+            titleBar.ButtonForegroundColor = foreground;
+            titleBar.ButtonInactiveForegroundColor = inactiveForeground;
+            titleBar.ButtonHoverBackgroundColor = light
+                ? Windows.UI.Color.FromArgb(24, 0, 0, 0)
+                : Windows.UI.Color.FromArgb(36, 255, 255, 255);
+            titleBar.ButtonPressedBackgroundColor = light
+                ? Windows.UI.Color.FromArgb(42, 0, 0, 0)
+                : Windows.UI.Color.FromArgb(56, 255, 255, 255);
+            titleBar.ButtonHoverForegroundColor = foreground;
+            titleBar.ButtonPressedForegroundColor = foreground;
         }
         catch
         {
@@ -70,6 +85,12 @@ public sealed partial class SettingsWindow : Window
     {
         _loading = true;
         var s = _app.State.Settings;
+        ThemeModeCombo.SelectedIndex = AppTheme.Normalize(s.ThemeMode) switch
+        {
+            AppTheme.Light => 1,
+            AppTheme.Dark => 2,
+            _ => 0,
+        };
         MonitorCombo.ItemsSource = null;
         MonitorCombo.ItemsSource = _app.Monitors;
         MonitorCombo.SelectedItem =
@@ -97,7 +118,27 @@ public sealed partial class SettingsWindow : Window
         AutoStartToggle.IsOn = s.StartWithWindows;
         ConfigPathText.Text = "配置文件：" + _app.Config.ConfigPath;
         _loading = false;
+        ApplyAppearanceTheme();
         UpdateLabels();
+    }
+
+    /// <summary>Re-evaluate the saved dark/light/system choice for this window and its title bar.</summary>
+    public void ApplyAppearanceTheme()
+    {
+        ElementTheme requested = AppTheme.ToElementTheme(_app.State.Settings.ThemeMode);
+        if (RootGrid.RequestedTheme != requested) RootGrid.RequestedTheme = requested;
+        ConfigureTitleBar();
+        UpdateThemeModeHint();
+    }
+
+    private void UpdateThemeModeHint()
+    {
+        string mode = AppTheme.Normalize(_app.State.Settings.ThemeMode);
+        ThemeModeHint.Text = mode == AppTheme.System
+            ? $"跟随系统：Windows 当前为{(RootGrid.ActualTheme == ElementTheme.Light ? "浅色" : "深色")}，Dock 与设置页会自动同步切换。"
+            : mode == AppTheme.Light
+                ? "浅色：Dock 和设置页始终使用浅色外观。"
+                : "深色：Dock 和设置页始终使用深色外观。";
     }
 
     private void UpdateLabels()
@@ -119,7 +160,7 @@ public sealed partial class SettingsWindow : Window
         BackgroundTransparencyHint.Text = s.BackgroundTransparency >= 99.5
             ? "100%：只去掉底色，不影响已开启的实时模糊。"
             : s.BackgroundTransparency <= 0.01
-                ? "0%：保留完整的深色底色；只调整底色浓度，不影响模糊程度。"
+                ? "0%：保留完整的底色；只调整底色浓度，不影响模糊程度。"
                 : "数值越高底色越淡，不影响实时模糊程度；100% 时只去掉底色。";
         ClickAmplitudeValue.Text = $"{s.ClickAmplitude:0.0} DIP";
         ClickDurationValue.Text = $"{s.ClickDurationMs:0} ms";
@@ -174,6 +215,8 @@ public sealed partial class SettingsWindow : Window
     {
         if (_loading) return;
         var s = _app.State.Settings;
+        if (ThemeModeCombo.SelectedItem is ComboBoxItem { Tag: string themeMode })
+            s.ThemeMode = AppTheme.Normalize(themeMode);
         if (MonitorCombo.SelectedItem is MonitorInfo m) s.MonitorDevice = m.DeviceName;
         s.PositionX = Math.Round(PosXSlider.Value);
         s.PositionY = Math.Round(PosYSlider.Value);
@@ -187,10 +230,16 @@ public sealed partial class SettingsWindow : Window
         s.Magnification = Math.Round(MagnificationSlider.Value, 2);
         s.ExpandOnHover = HoverExpandToggle.IsOn;
         _app.ApplySettings();
+        ApplyAppearanceTheme();
         UpdateLabels();
     }
 
     private void PositionSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        ApplySettingsFromControls();
+    }
+
+    private void ThemeModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         ApplySettingsFromControls();
     }
@@ -324,6 +373,8 @@ public sealed partial class SettingsWindow : Window
             s.MonitorDevice = primary.DeviceName;
             MonitorCombo.SelectedItem = primary;
         }
+        s.ThemeMode = AppTheme.System;
+        ThemeModeCombo.SelectedIndex = 0;
         s.PositionX = 50;
         s.PositionY = 100;
         s.CornerRadius = 38;
@@ -350,6 +401,7 @@ public sealed partial class SettingsWindow : Window
         AutoStartToggle.IsOn = false;
         _loading = false;
         _app.ApplySettings();
+        ApplyAppearanceTheme();
         _ = _app.TrySetStartWithWindows(false, out string startMessage);
         AutoStartToggle.IsOn = _app.State.Settings.StartWithWindows;
         if (_app.State.Settings.StartWithWindows) StatusText.Text = startMessage;

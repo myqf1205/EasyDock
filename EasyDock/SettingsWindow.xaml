@@ -2,7 +2,7 @@
     x:Class="EasyDock.SettingsWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid x:Name="RootGrid" RequestedTheme="Dark" Background="Transparent">
+    <Grid x:Name="RootGrid" Background="{ThemeResource EasyDockSettingsWindowBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="48" />
             <RowDefinition Height="*" />
@@ -14,18 +14,18 @@
         <Grid x:Name="AppTitleBar" Grid.Row="0" Height="48" Background="Transparent">
             <StackPanel Orientation="Horizontal" Spacing="10" Margin="20,0,152,0"
                         VerticalAlignment="Center">
-                <Border Width="28" Height="28" CornerRadius="7" Background="#3379C2FF">
+                <Border Width="28" Height="28" CornerRadius="7" Background="{ThemeResource EasyDockAccentBadgeBrush}">
                     <FontIcon Glyph="&#xE71D;" FontSize="15" Foreground="White" />
                 </Border>
                 <TextBlock Text="EasyDock" FontSize="14" FontWeight="SemiBold"
-                           Foreground="White" VerticalAlignment="Center" />
-                <Border Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1"
+                           Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                         CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                    <TextBlock Text="设置" FontSize="11" Foreground="#CCFFFFFF" />
+                    <TextBlock Text="设置" FontSize="11" Foreground="{ThemeResource EasyDockSecondaryTextBrush}" />
                 </Border>
-                <Border Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1"
+                <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                         CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                    <TextBlock Text="v1.0.2-beta" FontSize="11" Foreground="#CCFFFFFF" />
+                    <TextBlock Text="v1.0.2-beta" FontSize="11" Foreground="{ThemeResource EasyDockSecondaryTextBrush}" />
                 </Border>
             </StackPanel>
         </Grid>
@@ -47,7 +47,7 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                     <StackPanel MaxWidth="860" Padding="28,14,28,28" Spacing="18">
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="8">
                                 <ToggleSwitch x:Name="AutoStartToggle" HorizontalAlignment="Stretch"
@@ -55,29 +55,29 @@
                                               Toggled="AutoStartToggle_Toggled"
                                               AutomationProperties.Name="开机自启" />
                                 <TextBlock Text="登录 Windows 后在后台启动 EasyDock 并显示底部 Dock；不会自动弹出到前台。关闭开关会移除当前用户的启动项。"
-                                           TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="White" />
+                                           TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="8">
-                                <TextBlock Text="唤出方式与窗口层级" FontSize="18" FontWeight="SemiBold" Foreground="White" />
+                                <TextBlock Text="唤出方式与窗口层级" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <TextBlock Text="双击右 Ctrl（约 500ms 内连续轻按两次右侧 Ctrl）：Dock 从屏幕下方以小窗口形态弹出并置顶；点击其他窗口失焦后，自动沉回普通窗口底层。左 Ctrl 不会触发。"
-                                           TextWrapping="Wrap" Foreground="White" Opacity="0.85" />
+                                           TextWrapping="Wrap" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.85" />
                                 <TextBlock x:Name="HotkeyStatusText" TextWrapping="Wrap"
-                                           Foreground="#B8DCE4F0" FontSize="12" />
+                                           Foreground="{ThemeResource EasyDockMutedTextBrush}" FontSize="12" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="配置文件与数据" FontSize="18" FontWeight="SemiBold" Foreground="White" />
+                                <TextBlock Text="配置文件与数据" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <TextBlock x:Name="ConfigPathText" TextWrapping="Wrap"
-                                           FontSize="12" Opacity="0.85" Foreground="White" />
+                                           FontSize="12" Opacity="0.85" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <TextBlock Text="快捷方式会复制到 %LOCALAPPDATA%\EasyDock\shortcuts 并改为引用副本，删除原快捷方式不影响 Dock。配置文件包含全部设置和有序列图标列表，只保存在 AppData 的独立目录里。"
-                                           TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="White" />
+                                           TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="ExportConfigButton" Content="导出配置"
                                             Click="ExportConfig_Click"
@@ -90,17 +90,17 @@
                                             AutomationProperties.Name="打开配置文件夹" />
                                 </StackPanel>
                                 <TextBlock x:Name="ConfigStatusText" TextWrapping="Wrap" Opacity="0.8"
-                                           Foreground="#B8DCE4F0" FontSize="12" />
-                                <Border Height="1" Background="#24FFFFFF" Margin="0,4" />
+                                           Foreground="{ThemeResource EasyDockMutedTextBrush}" FontSize="12" />
+                                <Border Height="1" Background="{ThemeResource EasyDockDividerBrush}" Margin="0,4" />
                                 <Button x:Name="ClearAllDataButton" Content="还原默认设置（清空所有数据）"
                                         Click="ClearAllData_Click"
                                         AutomationProperties.Name="还原默认设置（清空所有数据）" />
                                 <TextBlock Text="会移除所有 Dock 图标，清空图标缓存、AppData 快捷方式副本和配置文件，并恢复全部默认设置。诊断日志会保留。此操作不可撤销。"
-                                           TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="White" />
+                                           TextWrapping="Wrap" Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
                         <TextBlock Text="界面字体：HarmonyOS Sans SC · © 2021 Huawei Device Co., Ltd."
-                                   TextWrapping="Wrap" Opacity="0.55" FontSize="12" Foreground="White" />
+                                   TextWrapping="Wrap" Opacity="0.55" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                     </StackPanel>
                 </ScrollViewer>
             </TabViewItem>
@@ -110,75 +110,88 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                     <StackPanel MaxWidth="860" Padding="28,14,28,28" Spacing="18">
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="外观" FontSize="18" FontWeight="SemiBold" Foreground="White" />
+                                <TextBlock Text="外观" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
+
+                                <ComboBox x:Name="ThemeModeCombo" HorizontalAlignment="Stretch"
+                                          Header="主题模式"
+                                          SelectionChanged="ThemeModeCombo_SelectionChanged"
+                                          AutomationProperties.Name="主题模式">
+                                    <ComboBoxItem Content="跟随系统" Tag="System" />
+                                    <ComboBoxItem Content="浅色" Tag="Light" />
+                                    <ComboBoxItem Content="深色" Tag="Dark" />
+                                </ComboBox>
+                                <TextBlock x:Name="ThemeModeHint" TextWrapping="Wrap" Opacity="0.65"
+                                           FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
+
+                                <Border Height="1" Background="{ThemeResource EasyDockDividerBrush}" Margin="0,4" />
 
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Dock 圆角度数" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="RadiusValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="Dock 圆角度数" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="RadiusValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="RadiusSlider" Minimum="0" Maximum="48" StepFrequency="1"
                                         ValueChanged="RadiusSlider_ValueChanged"
                                         AutomationProperties.Name="Dock 圆角度数" />
                                 <TextBlock x:Name="RadiusHint" TextWrapping="Wrap" Opacity="0.65"
-                                           FontSize="12" Foreground="White" />
+                                           FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
 
-                                <Border Height="1" Background="#24FFFFFF" Margin="0,4" />
+                                <Border Height="1" Background="{ThemeResource EasyDockDividerBrush}" Margin="0,4" />
 
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="背景模糊程度" Foreground="White" VerticalAlignment="Center" />
+                                    <TextBlock Text="背景模糊程度" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
                                     <TextBlock x:Name="BackgroundBlurValue" Grid.Column="1"
-                                               Foreground="White" Opacity="0.8" />
+                                               Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="BackgroundBlurSlider" Minimum="0" Maximum="40" StepFrequency="1"
                                         ValueChanged="BackgroundBlurSlider_ValueChanged"
                                         AutomationProperties.Name="背景模糊程度" />
                                 <TextBlock x:Name="BackgroundBlurHint" TextWrapping="Wrap"
-                                           Opacity="0.65" FontSize="12" Foreground="White" />
+                                           Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
 
-                                <Border Height="1" Background="#24FFFFFF" Margin="0,4" />
+                                <Border Height="1" Background="{ThemeResource EasyDockDividerBrush}" Margin="0,4" />
 
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="背景底色透明度" Foreground="White" VerticalAlignment="Center" />
+                                    <TextBlock Text="背景底色透明度" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
                                     <TextBlock x:Name="BackgroundTransparencyValue" Grid.Column="1"
-                                               Foreground="White" Opacity="0.8" />
+                                               Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="BackgroundTransparencySlider" Minimum="0" Maximum="100"
                                         StepFrequency="1"
                                         ValueChanged="BackgroundTransparencySlider_ValueChanged"
                                         AutomationProperties.Name="背景底色透明度" />
                                 <TextBlock x:Name="BackgroundTransparencyHint" TextWrapping="Wrap"
-                                           Opacity="0.65" FontSize="12" Foreground="White" />
+                                           Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <TextBlock Text="圆角、实时模糊和底色透明度会立即应用到 Dock。窗口外围保持真正透明；模糊程度为 0 时直接关闭模糊，只保留底色。"
-                                           TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="White" />
+                                           TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="Dock 大小与放大" FontSize="18" FontWeight="SemiBold" Foreground="White" />
+                                <TextBlock Text="Dock 大小与放大" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Dock 大小（图标尺寸）" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="IconSizeValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="Dock 大小（图标尺寸）" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="IconSizeValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="IconSizeSlider" Minimum="0" Maximum="84" StepFrequency="1"
                                         ValueChanged="DockMetricsSlider_ValueChanged"
@@ -188,8 +201,8 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="图标间距" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="IconSpacingValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="图标间距" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="IconSpacingValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="IconSpacingSlider" Minimum="0" Maximum="48" StepFrequency="1"
                                         ValueChanged="DockMetricsSlider_ValueChanged"
@@ -199,8 +212,8 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="悬停放大系数" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="MagnificationValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="悬停放大系数" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="MagnificationValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="MagnificationSlider" Minimum="0" Maximum="2.5" StepFrequency="0.05"
                                         ValueChanged="DockMetricsSlider_ValueChanged"
@@ -211,23 +224,23 @@
                                               Toggled="HoverExpandToggle_Toggled"
                                               AutomationProperties.Name="悬停时 Dock 向两侧腾空" />
                                 <TextBlock x:Name="DockMetricsHint" TextWrapping="Wrap" Opacity="0.65"
-                                           FontSize="12" Foreground="White" />
+                                           FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <TextBlock Text="Dock 随图标一起变大/变小：胶囊高度、左右内边距、窗口尺寸和预留给悬停放大的顶部空间同步调整。"
-                                           TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="White" />
+                                           TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="点击反馈" FontSize="18" FontWeight="SemiBold" Foreground="White" />
+                                <TextBlock Text="点击反馈" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="点击下沉 / 变暗幅度" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="ClickAmplitudeValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="点击下沉 / 变暗幅度" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ClickAmplitudeValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="ClickAmplitudeSlider" Minimum="0" Maximum="12" StepFrequency="0.5"
                                         ValueChanged="ClickFeedbackSlider_ValueChanged"
@@ -237,35 +250,35 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="点击回弹时长" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="ClickDurationValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="点击回弹时长" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ClickDurationValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="ClickDurationSlider" Minimum="0" Maximum="1000" StepFrequency="10"
                                         ValueChanged="ClickFeedbackSlider_ValueChanged"
                                         AutomationProperties.Name="点击回弹时长" />
                                 <TextBlock x:Name="ClickFeedbackHint" TextWrapping="Wrap" Opacity="0.65"
-                                           FontSize="12" Foreground="White" />
+                                           FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <TextBlock Text="轻点图标：图标先微微下沉并变暗，短暂停驻后弹性回升；动画完成后启动应用。幅度设为 0 可关闭反馈并立即启动。"
-                                           TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="White" />
+                                           TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#14FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        <Border Background="{ThemeResource EasyDockSurfaceBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="1"
                                 CornerRadius="10" Padding="20">
                             <StackPanel Spacing="10">
-                                <TextBlock Text="显示器与位置" FontSize="18" FontWeight="SemiBold" Foreground="White" />
+                                <TextBlock Text="显示器与位置" FontSize="18" FontWeight="SemiBold" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                                 <ComboBox x:Name="MonitorCombo" HorizontalAlignment="Stretch"
                                           Header="显示器" SelectionChanged="MonitorCombo_SelectionChanged" />
                                 <TextBlock x:Name="MonitorInfoText" TextWrapping="Wrap" Opacity="0.72"
-                                           FontSize="12" Foreground="White" />
+                                           FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
 
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="水平位置" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="PosXValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="水平位置" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="PosXValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="PosXSlider" Minimum="0" Maximum="100" StepFrequency="1"
                                         ValueChanged="PositionSlider_ValueChanged"
@@ -276,14 +289,14 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="垂直位置" Foreground="White" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="PosYValue" Grid.Column="1" Foreground="White" Opacity="0.8" />
+                                    <TextBlock Text="垂直位置" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="PosYValue" Grid.Column="1" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
                                 <Slider x:Name="PosYSlider" Minimum="0" Maximum="100" StepFrequency="1"
                                         ValueChanged="PositionSlider_ValueChanged"
                                         AutomationProperties.Name="垂直位置" />
                                 <TextBlock Text="坐标相对整个显示器并忽略 Windows 工作区：0% 为左侧/顶部，100% 为右侧/底部，50% 居中。Y=100% 可覆盖在任务栏上。"
-                                           Opacity="0.65" FontSize="12" Foreground="White" />
+                                           Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
 
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button Content="底部居中" Click="PresetBottomCenter_Click" />
@@ -297,7 +310,7 @@
             </TabViewItem>
         </TabView>
 
-        <Border Grid.Row="2" Background="#1A0B1220" BorderBrush="#24FFFFFF" BorderThickness="0,1,0,0"
+        <Border Grid.Row="2" Background="{ThemeResource EasyDockFooterBrush}" BorderBrush="{ThemeResource EasyDockSurfaceBorderBrush}" BorderThickness="0,1,0,0"
                 Padding="28,12">
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button Content="显示 Dock" Style="{StaticResource AccentButtonStyle}" Click="ShowDock_Click" />
@@ -305,7 +318,7 @@
                         AutomationProperties.Name="仅恢复默认设置" />
                 <Button Content="退出 EasyDock" Click="Exit_Click" />
                 <TextBlock x:Name="StatusText" VerticalAlignment="Center" Margin="12,0,0,0"
-                           Foreground="White" Opacity="0.7" />
+                           Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.7" />
             </StackPanel>
         </Border>
     </Grid>

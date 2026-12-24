@@ -8,8 +8,9 @@ EasyDock 是一款使用 C# / .NET 10 与 WinUI 3 原生打造的 Windows 桌面
 
 ## Highlights / 更新内容
 
-- **Live adjustable backdrop blur**: Dock now captures the desktop immediately behind its capsule and renders a real-time frosted-glass blur of the actual background. The new “背景模糊程度” slider in Appearance adjusts the blur radius from 0 to 40 DIP (default 20 DIP); setting it to 0 stops capture and completely removes the blur layer. / Dock 新增实时背景模糊：捕获胶囊背后的桌面并实时渲染磨砂模糊。“外观”页新增“背景模糊程度”滑杆，可在 0–40 DIP 调整（默认 20 DIP）；设为 0 会停止采集并完全关闭模糊层。
-- **Independent tint transparency**: “背景底色透明度” now only fades the dark glass tint, so lowering it no longer weakens the blur. Drag either slider to update the Dock immediately. Blur capture and blurring run on a background worker to keep the UI responsive, and unchanged background frames are reused. / “背景底色透明度”现在只调节深色底色的浓淡，不再削弱模糊；拖动两个滑杆都会立即应用到 Dock。捕获与模糊在后台线程执行以保持界面流畅，背景未变化时复用已有画面。
+- **Smoother, mask-based live blur**: the backdrop is captured at a fixed full-window coordinate space and the rounded capsule is only an alpha mask over it. Hover expansion reveals more of the same blurred pixels instead of stretching or warping the background. Capture runs at about 30 fps on a background thread, the texture is rendered at 60% DIP resolution, and unchanged background frames are reused. The “背景模糊程度” slider still adjusts 0–40 DIP (default 20 DIP) and 0 stops capture and removes the blur layer completely. / 实时模糊改为固定窗口坐标的整幅模糊画面，圆角胶囊只作为遮罩显示需要的部分；悬停扩展时仅露出同一画面的更多区域，不再拉伸或扭曲。后台线程约 30 fps 捕获，纹理按 60% DIP 分辨率渲染，背景未变化时复用已有画面。“背景模糊程度”仍可在 0–40 DIP 调整（默认 20 DIP），0 会停止捕获并完全关闭模糊层。
+- **Independent tint transparency**: “背景底色透明度” only fades the theme-colored glass tint, so lowering it no longer weakens the blur. Dragging either slider updates the Dock immediately. / “背景底色透明度”只调节与主题相配的底色浓淡，不再削弱模糊；拖动任一滑杆都会立即应用到 Dock。
+- **Dark / Light / Follow Windows themes**: a new 主题模式 control at the top of Appearance offers 跟随系统 (default), 浅色 and 深色. Dock and Settings switch together immediately; Follow Windows tracks live Windows app-theme changes and both the Dock and the settings page redraw in the matching palette. / “外观”页顶部新增“主题模式”：跟随系统（默认）、浅色、深色。Dock 与设置页会立即同步切换；“跟随系统”会实时跟随 Windows 的应用主题，并让 Dock 与设置页一起重绘为对应配色。
 - **HarmonyOS Sans throughout**: the main Dock window, settings window and menus now use HarmonyOS Sans SC (Regular). The font is bundled unmodified with its license in the application folder, so it does not depend on fonts installed on the system. / 主界面、设置窗口和菜单统一使用 HarmonyOS Sans SC（Regular）；字体原样随程序内置并附许可，不依赖系统预装。
 - **Larger settings tabs**: the “基本” and “外观” tab labels in Settings are increased from 12 px to 15 px. / 设置页“基本”和“外观”两个标签页标题由 12 px 调大到 15 px。
 - **Consistent path text and font credit**: the configuration path no longer uses Consolas, and the Basic settings page carries the HarmonyOS Sans copyright notice. / 配置路径不再使用 Consolas，改为与界面一致；设置“基本”页显示 HarmonyOS Sans 版权声明。
@@ -19,9 +20,9 @@ EasyDock 是一款使用 C# / .NET 10 与 WinUI 3 原生打造的 Windows 桌面
 
 | Asset | Size (bytes) | SHA-256 |
 |---|---:|---|
-| `EasyDock-WinUI3-Setup-1.0.2-beta.exe` | 167,990,974 | `8080AEB99E8946D047B634FAC81B01E9D714790C44A159D280C65FD932ACCC2A` |
-| `EasyDock-Setup-1.0.2-beta.exe` | 71,715,278 | `2FFCA2D494833E11E4081D4D0ACB55D1C56C8FC7B0DB88DAD5ED900EFADCBC2D` |
-| `EasyDock-1.0.2-beta-portable-win-x64.zip` | 100,911,064 | `8CC700FDEB6286274EA81216D5626244AFD6534D714D6947AC579C1BE2EA61D2` |
+| `EasyDock-WinUI3-Setup-1.0.2-beta.exe` | 167,990,974 | `86815B0425E5DF68B42F1E7C2257BEB1453864FAE625D07D6DEF8F13E5005634` |
+| `EasyDock-Setup-1.0.2-beta.exe` | 71,715,347 | `7538C1AB698BA1E9A13C21AE02EDFD12639180C633519F7115D53661E8BDD6DC` |
+| `EasyDock-1.0.2-beta-portable-win-x64.zip` | 100,913,679 | `B0EB0B8A96D0CB820601AA6715264ED00E8D8E357DE00D998A2D51B6348F3666` |
 
 ## Installation / 安装
 

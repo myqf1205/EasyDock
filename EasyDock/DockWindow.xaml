@@ -20,26 +20,29 @@
               HorizontalAlignment="Left" VerticalAlignment="Top"
               IsHitTestVisible="False"
               RenderTransformOrigin="0.5,1">
+            <!-- One fixed-coordinate blurred surface covers the full window
+                 width. Its bitmap is masked to the live capsule shape so hover
+                 layout changes reveal pixels instead of stretching the image. -->
+            <Image x:Name="CapsuleBlurImage"
+                   Height="84" VerticalAlignment="Bottom"
+                   Stretch="Fill"
+                   Visibility="Collapsed"
+                   IsHitTestVisible="False" />
             <Grid x:Name="CapsuleHost" Height="84" VerticalAlignment="Bottom">
-                <!-- Live desktop capture, Gaussian-blurred in BackdropBlurRenderer. -->
-                <Image x:Name="CapsuleBlurImage"
-                       Stretch="Fill"
-                       Visibility="Collapsed"
-                       IsHitTestVisible="False" />
                 <Border x:Name="CapsuleOverlay"
                         Margin="1" CornerRadius="38"
-                        Background="#30131A28"
-                        BorderBrush="#52FFFFFF" BorderThickness="1" />
+                        Background="Transparent"
+                        BorderBrush="Transparent" BorderThickness="1" />
             </Grid>
 
             <StackPanel x:Name="EmptyHint"
                         Height="84" VerticalAlignment="Bottom"
                         HorizontalAlignment="Center" Spacing="4">
                 <TextBlock Text="拖入 exe / 快捷方式 / 文件夹"
-                           Foreground="White" FontSize="16" FontWeight="SemiBold"
+                           Foreground="{ThemeResource EasyDockPrimaryTextBrush}" FontSize="16" FontWeight="SemiBold"
                            HorizontalAlignment="Center" Margin="0,14,0,0" />
                 <TextBlock Text="双击 Ctrl 唤出 · 悬停放大 · 右键移除"
-                           Foreground="#B8DCE4F0" FontSize="12"
+                           Foreground="{ThemeResource EasyDockMutedTextBrush}" FontSize="12"
                            HorizontalAlignment="Center" />
             </StackPanel>
 

@@ -10,6 +10,7 @@ public readonly record struct RectI(int Left, int Top, int Right, int Bottom)
 
 public sealed class DockSettings
 {
+    public string ThemeMode { get; set; } = AppTheme.System; // System follows Windows app mode live
     public string MonitorDevice { get; set; } = "";
     public double PositionX { get; set; } = 50;
     public double PositionY { get; set; } = 100;
@@ -26,6 +27,7 @@ public sealed class DockSettings
 
     public void Clamp()
     {
+        ThemeMode = AppTheme.Normalize(ThemeMode);
         PositionX = Math.Clamp(PositionX, 0, 100);
         PositionY = Math.Clamp(PositionY, 0, 100);
         CornerRadius = Math.Clamp(CornerRadius, 0, 48);
@@ -48,6 +50,7 @@ public sealed class DockSettings
 
     public DockSettings Clone() => new()
     {
+        ThemeMode = ThemeMode,
         MonitorDevice = MonitorDevice,
         PositionX = PositionX,
         PositionY = PositionY,

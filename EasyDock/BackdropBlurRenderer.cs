@@ -35,10 +35,10 @@ internal sealed class BackdropBlurRenderer : IDisposable
 {
     public const double MaxBlurDip = 40.0;
     public const double DefaultBlurDip = 20.0;
-    // The backdrop is intentionally low-frequency after blurring. Rendering its
-    // texture at 75% of DIP resolution keeps edges smooth while cutting CPU and
-    // memory bandwidth noticeably versus a physical-pixel texture.
-    private const double TextureScale = 0.75;
+    // The backdrop is intentionally low-frequency after blurring. Rendering at
+    // 60% of DIP resolution keeps the animated blur smooth while allowing a
+    // higher frame rate and less memory bandwidth than a physical-pixel texture.
+    private const double TextureScale = 0.6;
 
     private const uint SrcCopy = 0x00CC0020;
     private const uint CaptureBlt = 0x40000000;
@@ -61,13 +61,14 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private byte[] _output = Array.Empty<byte>();
     private int _outputWidth;
     private int _outputHeight;
-    private bool _hasLastOutput;
-    private RectI _lastScreenRect;
-    private double _lastDisplayWidthDip;
-    private double _lastDisplayHeightDip;
-    private double _lastCornerRadiusDip;
+    private bool _hasBlurredFrame;
+    private double _lastSurfaceWidthDip;
+    private double _lastSurfaceHeightDip;
     private double _lastBlurDip;
     private ulong _lastCaptureHash;
+    private double _lastMaskLeftDip;
+    private double _lastMaskWidthDip;
+    private double _lastCornerRadiusDip;
     private bool _disposed;
 
     public BackdropBlurRenderer(IntPtr hwnd)
@@ -79,11 +80,11 @@ internal sealed class BackdropBlurRenderer : IDisposable
     /// Render one frame. Returns null when the requested rectangle is outside
     /// the virtual screen (for example during the off-screen slide-in frame).
     /// </summary>
-    public BlurFrame? Render(RectI screenRect, double displayWidthDip, double displayHeightDip,
-        double cornerRadiusDip, double blurDip)
+    public BlurFrame? Render(RectI screenRect, double surfaceWidthDip, double surfaceHeightDip,
+        double maskLeftDip, double maskWidthDip, double cornerRadiusDip, double blurDip)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (screenRect.Width < 2 || screenRect.Height < 2 || displayWidthDip < 2 || displayHeightDip < 2)
+        if (screenRect.Width < 2 || screenRect.Height < 2 || surfaceWidthDip < 2 || surfaceHeightDip < 2)
             return null;
 
         int virtualX = GetSystemMetrics(SmXVirtualScreen);
@@ -97,69 +98,78 @@ internal sealed class BackdropBlurRenderer : IDisposable
 
         if (!Capture(screenRect)) return null;
         ulong captureHash = CaptureHash(screenRect.Width, screenRect.Height);
-        if (_hasLastOutput &&
-            screenRect == _lastScreenRect &&
-            displayWidthDip == _lastDisplayWidthDip &&
-            displayHeightDip == _lastDisplayHeightDip &&
-            cornerRadiusDip == _lastCornerRadiusDip &&
+        bool sameBlurredFrame = _hasBlurredFrame &&
+            surfaceWidthDip == _lastSurfaceWidthDip &&
+            surfaceHeightDip == _lastSurfaceHeightDip &&
             blurDip == _lastBlurDip &&
-            captureHash == _lastCaptureHash)
+            captureHash == _lastCaptureHash;
+        if (sameBlurredFrame &&
+            maskLeftDip == _lastMaskLeftDip &&
+            maskWidthDip == _lastMaskWidthDip &&
+            cornerRadiusDip == _lastCornerRadiusDip)
         {
-            // No pixel behind the Dock and no rendering parameter changed.
-            // Reusing the frame already on screen avoids pointless GPU uploads.
+            // No pixel behind the Dock, blur radius or capsule-mask geometry
+            // changed. Keep the frame already on screen.
             return null;
         }
 
-        int wantWidth = Math.Max(16, (int)Math.Ceiling(displayWidthDip * TextureScale));
-        int wantHeight = Math.Max(16, (int)Math.Ceiling(displayHeightDip * TextureScale));
-        // Quantise the width so the hover spring does not reallocate the texture
-        // for every sub-pixel change. Height changes only with the icon-size tabs.
-        int newOutputWidth = (wantWidth + 15) / 16 * 16;
-        int newOutputHeight = wantHeight;
-        if (newOutputWidth != _outputWidth || newOutputHeight != _outputHeight)
+        if (!sameBlurredFrame)
         {
-            _outputWidth = newOutputWidth;
-            _outputHeight = newOutputHeight;
-            _work = new byte[_outputWidth * _outputHeight * 3];
-            _scratch = new byte[_work.Length];
-            _output = new byte[_outputWidth * _outputHeight * 4];
-        }
-
-        Resample(screenRect.Width, screenRect.Height, _outputWidth, _outputHeight);
-
-        double aspectScale = Math.Sqrt(
-            (_outputWidth / displayWidthDip) * (_outputHeight / displayHeightDip));
-        double sigma = Math.Max(0.0, blurDip * aspectScale);
-        int radius = BoxRadius(sigma);
-        radius = Math.Min(radius, (Math.Min(_outputWidth, _outputHeight) - 1) / 2);
-        if (radius > 0)
-        {
-            for (int pass = 0; pass < 3; ++pass)
+            int wantWidth = Math.Max(16, (int)Math.Ceiling(surfaceWidthDip * TextureScale));
+            int wantHeight = Math.Max(16, (int)Math.Ceiling(surfaceHeightDip * TextureScale));
+            // Quantise the width so small DPI/window rounding changes do not
+            // allocate a new texture. Height follows the icon-size setting.
+            int newOutputWidth = (wantWidth + 15) / 16 * 16;
+            int newOutputHeight = wantHeight;
+            if (newOutputWidth != _outputWidth || newOutputHeight != _outputHeight)
             {
-                BoxBlurHorizontal(_work, _scratch, _outputWidth, _outputHeight, radius);
-                BoxBlurVertical(_scratch, _work, _outputWidth, _outputHeight, radius);
+                _outputWidth = newOutputWidth;
+                _outputHeight = newOutputHeight;
+                _work = new byte[_outputWidth * _outputHeight * 3];
+                _scratch = new byte[_work.Length];
+                _output = new byte[_outputWidth * _outputHeight * 4];
             }
+
+            Resample(screenRect.Width, screenRect.Height, _outputWidth, _outputHeight);
+
+            double aspectScale = Math.Sqrt(
+                (_outputWidth / surfaceWidthDip) * (_outputHeight / surfaceHeightDip));
+            double sigma = Math.Max(0.0, blurDip * aspectScale);
+            int radius = BoxRadius(sigma);
+            radius = Math.Min(radius, (Math.Min(_outputWidth, _outputHeight) - 1) / 2);
+            if (radius > 0)
+            {
+                for (int pass = 0; pass < 3; ++pass)
+                {
+                    BoxBlurHorizontal(_work, _scratch, _outputWidth, _outputHeight, radius);
+                    BoxBlurVertical(_scratch, _work, _outputWidth, _outputHeight, radius);
+                }
+            }
+            _hasBlurredFrame = true;
+            _lastSurfaceWidthDip = surfaceWidthDip;
+            _lastSurfaceHeightDip = surfaceHeightDip;
+            _lastBlurDip = blurDip;
+            _lastCaptureHash = captureHash;
         }
 
-        ComposePremultiplied(displayWidthDip, displayHeightDip, cornerRadiusDip);
+        // Hovering only changes the capsule-shaped alpha mask. The blurred
+        // background stays at fixed window coordinates and is revealed by it;
+        // it is never stretched to a new capsule width.
+        ComposePremultiplied(surfaceWidthDip, surfaceHeightDip, maskLeftDip, maskWidthDip, cornerRadiusDip);
         // The worker keeps its scratch buffers and hands only a pooled copy to
         // the UI thread, so the next capture can start without racing the display.
         byte[] pixels = ArrayPool<byte>.Shared.Rent(_output.Length);
         Buffer.BlockCopy(_output, 0, pixels, 0, _output.Length);
-        _hasLastOutput = true;
-        _lastScreenRect = screenRect;
-        _lastDisplayWidthDip = displayWidthDip;
-        _lastDisplayHeightDip = displayHeightDip;
+        _lastMaskLeftDip = maskLeftDip;
+        _lastMaskWidthDip = maskWidthDip;
         _lastCornerRadiusDip = cornerRadiusDip;
-        _lastBlurDip = blurDip;
-        _lastCaptureHash = captureHash;
         return new BlurFrame(pixels, _outputWidth, _outputHeight, _output.Length);
     }
 
     /// <summary>Drop cached pixels and textures when blur is switched off.</summary>
     public void Reset()
     {
-        _hasLastOutput = false;
+        _hasBlurredFrame = false;
         _outputWidth = 0;
         _outputHeight = 0;
         _work = Array.Empty<byte>();
@@ -418,15 +428,19 @@ internal sealed class BackdropBlurRenderer : IDisposable
         }
     }
 
-    private void ComposePremultiplied(double displayWidthDip, double displayHeightDip, double cornerRadiusDip)
+    private void ComposePremultiplied(double surfaceWidthDip, double surfaceHeightDip,
+        double maskLeftDip, double maskWidthDip, double cornerRadiusDip)
     {
         int width = _outputWidth;
         int height = _outputHeight;
-        double pixelWidthDip = displayWidthDip / width;
-        double pixelHeightDip = displayHeightDip / height;
-        double radius = Math.Clamp(cornerRadiusDip, 0, Math.Min(displayWidthDip, displayHeightDip) / 2.0);
-        double halfWidth = displayWidthDip / 2.0;
-        double halfHeight = displayHeightDip / 2.0;
+        double pixelWidthDip = surfaceWidthDip / width;
+        double pixelHeightDip = surfaceHeightDip / height;
+        double maskLeft = Math.Clamp(maskLeftDip, 0, surfaceWidthDip);
+        double maskWidth = Math.Clamp(maskWidthDip, 0, surfaceWidthDip - maskLeft);
+        double radius = Math.Clamp(cornerRadiusDip, 0, Math.Min(maskWidth, surfaceHeightDip) / 2.0);
+        double centerX = maskLeft + maskWidth / 2.0;
+        double halfWidth = maskWidth / 2.0;
+        double halfHeight = surfaceHeightDip / 2.0;
         double innerHalfWidth = Math.Max(0, halfWidth - radius);
         double innerHalfHeight = Math.Max(0, halfHeight - radius);
 
@@ -436,8 +450,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
             double dy = Math.Abs(centerY - halfHeight) - innerHalfHeight;
             for (int x = 0; x < width; ++x)
             {
-                double centerX = (x + 0.5) * pixelWidthDip;
-                double dx = Math.Abs(centerX - halfWidth) - innerHalfWidth;
+                double pixelCenterX = (x + 0.5) * pixelWidthDip;
+                double dx = Math.Abs(pixelCenterX - centerX) - innerHalfWidth;
                 double outsideX = Math.Max(dx, 0);
                 double outsideY = Math.Max(dy, 0);
                 double distance = Math.Sqrt(outsideX * outsideX + outsideY * outsideY)
