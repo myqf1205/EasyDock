@@ -56,6 +56,14 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private IntPtr _memoryDc;
     private IntPtr _bitmap;
     private IntPtr _originalBitmap;
+    // PrintWindow renders the shell desktop from its own top-left corner and
+    // ignores HDC viewport offsets. Keep a full-desktop surface as the capture
+    // source, then copy the screen-aligned region into the small target bitmap.
+    private IntPtr _desktopDc;
+    private IntPtr _desktopBitmap;
+    private IntPtr _desktopOriginalBitmap;
+    private int _desktopWidth;
+    private int _desktopHeight;
     private int _captureWidth;
     private int _captureHeight;
     private byte[] _capture = Array.Empty<byte>();
@@ -167,6 +175,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
         _scratch = Array.Empty<byte>();
         _output = Array.Empty<byte>();
         ReleaseCaptureSurface();
+        ReleaseDesktopSurface();
         if (_capture.Length > 0)
         {
             Array.Clear(_capture);
@@ -201,14 +210,61 @@ internal sealed class BackdropBlurRenderer : IDisposable
 
     private void ReleaseCaptureSurface()
     {
+        if (_memoryDc != IntPtr.Zero && _originalBitmap != IntPtr.Zero)
+        {
+            SelectObject(_memoryDc, _originalBitmap);
+            _originalBitmap = IntPtr.Zero;
+        }
         if (_bitmap != IntPtr.Zero)
         {
             DeleteObject(_bitmap);
             _bitmap = IntPtr.Zero;
         }
-        _originalBitmap = IntPtr.Zero;
         _captureWidth = 0;
         _captureHeight = 0;
+    }
+
+    private void ReleaseDesktopSurface()
+    {
+        if (_desktopDc != IntPtr.Zero && _desktopOriginalBitmap != IntPtr.Zero)
+        {
+            SelectObject(_desktopDc, _desktopOriginalBitmap);
+            _desktopOriginalBitmap = IntPtr.Zero;
+        }
+        if (_desktopBitmap != IntPtr.Zero)
+        {
+            DeleteObject(_desktopBitmap);
+            _desktopBitmap = IntPtr.Zero;
+        }
+        if (_desktopDc != IntPtr.Zero)
+        {
+            DeleteDC(_desktopDc);
+            _desktopDc = IntPtr.Zero;
+        }
+        _desktopWidth = 0;
+        _desktopHeight = 0;
+    }
+
+    private void EnsureDesktopSurface(IntPtr screenDc, int width, int height)
+    {
+        if (_desktopDc != IntPtr.Zero && _desktopWidth == width && _desktopHeight == height)
+            return;
+        ReleaseDesktopSurface();
+        IntPtr dc = CreateCompatibleDC(screenDc);
+        if (dc == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateCompatibleDC(desktop) failed");
+        IntPtr bitmap = CreateCompatibleBitmap(screenDc, width, height);
+        if (bitmap == IntPtr.Zero)
+        {
+            int error = Marshal.GetLastWin32Error();
+            DeleteDC(dc);
+            throw new Win32Exception(error, "CreateCompatibleBitmap(desktop) failed");
+        }
+        _desktopDc = dc;
+        _desktopBitmap = bitmap;
+        _desktopOriginalBitmap = SelectObject(dc, bitmap);
+        _desktopWidth = width;
+        _desktopHeight = height;
     }
 
     private bool Capture(RectI rect, bool foregroundCapture)
@@ -240,7 +296,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
                 if (_bitmap == IntPtr.Zero)
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateCompatibleBitmap failed");
                 _originalBitmap = SelectObject(_memoryDc, _bitmap);
-                SelectObject(_memoryDc, _originalBitmap);
             }
 
             if (foregroundCapture)
@@ -251,7 +306,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
                 if (!SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowDisplayAffinity failed");
                 excluded = true;
-                IntPtr previous = SelectObject(_memoryDc, _bitmap);
                 try
                 {
                     bool copied = BitBlt(_memoryDc, 0, 0, width, height, screenDc, rect.Left, rect.Top,
@@ -261,7 +315,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
                 }
                 finally
                 {
-                    SelectObject(_memoryDc, previous);
                     if (excluded)
                     {
                         _ = SetWindowDisplayAffinity(_hwnd, 0);
@@ -275,31 +328,27 @@ internal sealed class BackdropBlurRenderer : IDisposable
                 // contains wallpaper and all desktop icons and excludes every
                 // ordinary application window, regardless of what covers the
                 // Dock visually. PrintWindow renders its live DWM content.
+                // Its output is always anchored at the desktop window's top-left
+                // (HDC viewport transforms are ignored), so render the complete
+                // shell surface and BitBlt the screen-aligned slice we need.
                 IntPtr desktop = GetShellWindow();
                 if (desktop == IntPtr.Zero)
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "GetShellWindow failed");
-                IntPtr previous = SelectObject(_memoryDc, _bitmap);
-                try
-                {
-                    if (!SetViewportOrgEx(_memoryDc, -rect.Left, -rect.Top, out Point oldOrigin))
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "SetViewportOrgEx failed");
-                    bool copied;
-                    int error;
-                    try
-                    {
-                        copied = PrintWindow(desktop, _memoryDc, PwRenderFullContent);
-                        error = copied ? 0 : Marshal.GetLastWin32Error();
-                    }
-                    finally
-                    {
-                        _ = SetViewportOrgEx(_memoryDc, oldOrigin.X, oldOrigin.Y, out _);
-                    }
-                    if (!copied) throw new Win32Exception(error, "PrintWindow(desktop) failed");
-                }
-                finally
-                {
-                    SelectObject(_memoryDc, previous);
-                }
+                if (!GetWindowRect(desktop, out RawRect desktopRaw))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "GetWindowRect(desktop) failed");
+                int desktopWidth = desktopRaw.Right - desktopRaw.Left;
+                int desktopHeight = desktopRaw.Bottom - desktopRaw.Top;
+                if (desktopWidth <= 0 || desktopHeight <= 0)
+                    throw new InvalidOperationException("The desktop shell has no capturable area.");
+                int sourceX = rect.Left - desktopRaw.Left;
+                int sourceY = rect.Top - desktopRaw.Top;
+                if (sourceX < 0 || sourceY < 0 || sourceX + width > desktopWidth || sourceY + height > desktopHeight)
+                    throw new InvalidOperationException("The requested Dock area is outside the desktop shell surface.");
+                EnsureDesktopSurface(screenDc, desktopWidth, desktopHeight);
+                if (!PrintWindow(desktop, _desktopDc, PwRenderFullContent))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "PrintWindow(desktop) failed");
+                if (!BitBlt(_memoryDc, 0, 0, width, height, _desktopDc, sourceX, sourceY, SrcCopy))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "BitBlt(desktop slice) failed");
             }
 
             var info = new BitmapInfo
@@ -326,10 +375,13 @@ internal sealed class BackdropBlurRenderer : IDisposable
         }
     }
 
-    private struct Point
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawRect
     {
-        public int X;
-        public int Y;
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
     }
 
     /// <summary>
@@ -501,10 +553,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
 
     [DllImport("gdi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetViewportOrgEx(IntPtr hdc, int x, int y, out Point oldOrigin);
-
-    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
     [DllImport("gdi32.dll", SetLastError = true)]
@@ -529,4 +577,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hwnd, out RawRect rect);
 }

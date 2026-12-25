@@ -10,7 +10,7 @@ EasyDock 是一款使用 C# / .NET 10 与 WinUI 3 原生打造的 Windows 桌面
 
 - **Smoother live blur on a stable canvas**: the backdrop is rendered continuously on a screen-anchored canvas covering the Dock and its whole slide path. The capsule silhouette is a GPU rounded-rectangle composition clip that follows hover and animation at UI frame rate, so the blurred pixels never move, scale or stretch with the Dock. Capture runs at about 30 fps on a background thread, the texture is rendered at 60% DIP resolution, and unchanged background frames are reused. The “背景模糊程度” slider still adjusts 0–40 DIP (default 20 DIP) and 0 stops capture and removes the blur layer completely. / 实时模糊在覆盖 Dock 及整条滑动路径的屏幕固定画布上持续计算；胶囊轮廓由 GPU 圆角裁剪按界面帧率跟随悬停和动画，模糊像素不会随 Dock 移动、缩放或拉伸。后台线程约 30 fps 捕获，纹理按 60% DIP 分辨率渲染，背景未变化时复用已有画面。“背景模糊程度”仍可在 0–40 DIP 调整（默认 20 DIP），0 会停止捕获并完全关闭模糊层。
 - **Independent tint transparency**: “背景底色透明度” only fades the theme-colored glass tint, so lowering it no longer weakens the blur. Dragging either slider updates the Dock immediately. / “背景底色透明度”只调节与主题相配的底色浓淡，不再削弱模糊；拖动任一滑杆都会立即应用到 Dock。
-- **True layer-aware blur, including desktop icons**: in the desktop layer EasyDock captures the live desktop window itself (wallpaper and desktop icons) and never samples application windows above it. When summoned to the foreground it switches to the real composited screen background instead. Pop-in and retract keep the screen-anchored canvas updating in the background while its rounded clip follows the animated Dock, so the blur stays visible throughout motion without neighbour-fill approximations. / Dock 位于桌面底层时直接捕获桌面窗口的实时内容（包括壁纸与桌面图标），不会把上方应用窗口采样进来；双击进入前台后则使用实际的前台合成背景。弹出和收起过程中，屏幕固定画布继续在后台更新，圆角裁剪跟随移动的 Dock，因此模糊全程可见，不再使用相邻像素补齐等近似处理。
+- **True layer-aware blur, including desktop icons**: in the desktop layer EasyDock captures the live desktop window itself (wallpaper and desktop icons) and never samples application windows above it. When summoned to the foreground it switches to the real composited screen background instead. Pop-in and retract keep the screen-anchored canvas updating in the background while its rounded clip follows the animated Dock, so the blur stays visible throughout motion without neighbour-fill approximations. Desktop capture uses the root shell rendering and crops the exact screen rectangle behind the Dock, so the wallpaper and icons remain aligned with their real positions. / Dock 位于桌面底层时直接捕获桌面窗口的实时内容（包括壁纸与桌面图标），不会把上方应用窗口采样进来；双击进入前台后则使用实际的前台合成背景。弹出和收起过程中，屏幕固定画布继续在后台更新，圆角裁剪跟随移动的 Dock，因此模糊全程可见，不再使用相邻像素补齐等近似处理。桌面层从完整桌面画面中截取 Dock 背后对应的屏幕区域，壁纸和桌面图标始终与真实位置对齐。
 - **Dark / Light / Follow Windows themes**: a new 主题模式 control at the top of Appearance offers 跟随系统 (default), 浅色 and 深色. Dock and Settings switch together immediately; Follow Windows tracks live Windows app-theme changes and both the Dock and the settings page redraw in the matching palette. / “外观”页顶部新增“主题模式”：跟随系统（默认）、浅色、深色。Dock 与设置页会立即同步切换；“跟随系统”会实时跟随 Windows 的应用主题，并让 Dock 与设置页一起重绘为对应配色。
 - **HarmonyOS Sans throughout**: the main Dock window, settings window and menus now use HarmonyOS Sans SC (Regular). The font is bundled unmodified with its license in the application folder, so it does not depend on fonts installed on the system. / 主界面、设置窗口和菜单统一使用 HarmonyOS Sans SC（Regular）；字体原样随程序内置并附许可，不依赖系统预装。
 - **Larger settings tabs**: the “基本” and “外观” tab labels in Settings are increased from 12 px to 15 px. / 设置页“基本”和“外观”两个标签页标题由 12 px 调大到 15 px。
@@ -21,9 +21,9 @@ EasyDock 是一款使用 C# / .NET 10 与 WinUI 3 原生打造的 Windows 桌面
 
 | Asset | Size (bytes) | SHA-256 |
 |---|---:|---|
-| `EasyDock-WinUI3-Setup-1.0.2-beta.exe` | 168,002,750 | `8C3B8FC8C0D8A51B330BE70D103352C5F606B85A70E275C4277D23561FF2489A` |
-| `EasyDock-Setup-1.0.2-beta.exe` | 71,726,802 | `DFC4937AE112DD0FB58BF1F0134F1D5E76D04BE9F74637222BD3CB79C97B800F` |
-| `EasyDock-1.0.2-beta-portable-win-x64.zip` | 100,915,362 | `F50E69B1D506D697A0706913DB137E5A4563D84F7B8523C09D8495A5B32E4F9F` |
+| `EasyDock-WinUI3-Setup-1.0.2-beta.exe` | 167,997,118 | `4554EA0D8A9F315897CAE48979F00607BF0B640CEC45A301F6AD1EC8A0341FC2` |
+| `EasyDock-Setup-1.0.2-beta.exe` | 71,721,242 | `F1D36C01737D64CC2DD861B210B2F220A9E21D076E8B7BF8AA965815CBEC27FF` |
+| `EasyDock-1.0.2-beta-portable-win-x64.zip` | 100,914,915 | `EA65EF5B30CD11BFE00E24E64E7153CA3B9801A5D82589C3F87D61E20AD2D15B` |
 
 ## Installation / 安装
 
