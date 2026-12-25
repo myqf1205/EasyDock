@@ -141,7 +141,12 @@ public sealed partial class DockWindow : Window
     private int _blurTextureHeight;
     private bool _backdropBlurErrorLogged;
     private bool _backdropForegroundLayer;
+    private CancellationTokenSource? _wallpaperBlurCts;
+    private string? _wallpaperBlurKey;
+    private bool _wallpaperBlurErrorLogged;
     private RectI _backdropCanvasScreenRect;
+    private RectI _backdropMonitorScreenRect;
+    private double _backdropScale = 1.0;
     private double _backdropCanvasWidthDip;
     private double _backdropCanvasHeightDip;
     private BackdropVisualAnimation _backdropVisualAnimation;
@@ -426,15 +431,25 @@ public sealed partial class DockWindow : Window
         if (_backdropVisualAnimation == BackdropVisualAnimation.None)
             CapsuleBlurImage.Opacity = 1.0;
 
-        bool blurEnabled = BlurModes.IsEnabled(_app.State.Settings.BlurMode);
-        if (blurEnabled)
+        string blurMode = BlurModes.Normalize(_app.State.Settings.BlurMode);
+        if (blurMode == BlurModes.Live)
         {
+            StopWallpaperBlur();
             EnsureBackdropBlurWorker();
+            RefreshBackdropBlur();
+        }
+        else if (blurMode == BlurModes.Wallpaper)
+        {
+            // The wallpaper mode is a single cached bitmap: no capture worker,
+            // no 30 fps loop, no desktop or window sampling.
+            StopBackdropBlurWorker();
+            DiscardPendingBlurFrame();
             RefreshBackdropBlur();
         }
         else
         {
             StopBackdropBlurWorker();
+            StopWallpaperBlur();
             CapsuleBlurImage.Visibility = Visibility.Collapsed;
             CapsuleBlurImage.Source = null;
             _blurTexture = null;
@@ -474,6 +489,93 @@ public sealed partial class DockWindow : Window
         _backdropBlurCts = null;
         _backdropBlurWorker = null;
         cts?.Cancel();
+    }
+
+    private void StopWallpaperBlur()
+    {
+        var cts = _wallpaperBlurCts;
+        _wallpaperBlurCts = null;
+        _wallpaperBlurKey = null;
+        try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// Prepare the 壁纸模糊 bitmap exactly once for the current geometry. It is
+    /// a wallpaper-fit render followed by a 50% blur; nothing polls or samples
+    /// the desktop afterward and no background worker remains while it is shown.
+    /// </summary>
+    private void EnsureWallpaperBlurFrame()
+    {
+        if (_disposed || BlurModes.Normalize(_app.State.Settings.BlurMode) != BlurModes.Wallpaper)
+            return;
+        RectI canvas = _backdropCanvasScreenRect;
+        RectI monitor = _backdropMonitorScreenRect;
+        double scale = _backdropScale;
+        double widthDip = _backdropCanvasWidthDip;
+        double heightDip = _backdropCanvasHeightDip;
+        if (canvas.Width < 2 || canvas.Height < 2 || monitor.Width < 2 ||
+            widthDip < 2 || heightDip < 2 || !double.IsFinite(scale) || scale <= 0)
+            return;
+
+        string key = WallpaperBlurRenderer.BuildKey(canvas, monitor, scale, widthDip, heightDip);
+        if (string.Equals(_wallpaperBlurKey, key, StringComparison.Ordinal)) return;
+        StopWallpaperBlur();
+        _wallpaperBlurKey = key;
+        var cts = new CancellationTokenSource();
+        _wallpaperBlurCts = cts;
+        _ = Task.Run(() =>
+        {
+            BlurFrame? built = null;
+            try
+            {
+                built = WallpaperBlurRenderer.Render(canvas, monitor, scale, widthDip, heightDip);
+                if (cts.IsCancellationRequested) return;
+                BlurFrame? completed = built;
+                built = null;
+                if (!_uiQueue.TryEnqueue(() => ApplyWallpaperBlurFrame(key, completed)))
+                    completed?.Return();
+            }
+            catch (Exception ex) when (!cts.IsCancellationRequested)
+            {
+                _ = _uiQueue.TryEnqueue(() => OnWallpaperBlurFailed(key, ex));
+            }
+            finally
+            {
+                built?.Return();
+                cts.Dispose();
+            }
+        });
+    }
+
+    private void ApplyWallpaperBlurFrame(string key, BlurFrame? frame)
+    {
+        try
+        {
+            if (frame == null)
+            {
+                OnWallpaperBlurFailed(key, null);
+                return;
+            }
+            if (_disposed || _wallpaperBlurKey != key ||
+                BlurModes.Normalize(_app.State.Settings.BlurMode) != BlurModes.Wallpaper)
+                return;
+            DisplayBlurFrame(frame);
+        }
+        finally
+        {
+            frame?.Return();
+        }
+    }
+
+    private void OnWallpaperBlurFailed(string key, Exception? ex)
+    {
+        if (_disposed || _wallpaperBlurKey != key) return;
+        _wallpaperBlurKey = null;
+        if (_wallpaperBlurErrorLogged) return;
+        _wallpaperBlurErrorLogged = true;
+        _app.Log(ex == null
+            ? "Wallpaper blur unavailable: wallpaper image could not be read."
+            : "Wallpaper blur unavailable: " + ex);
     }
 
     private async Task RunBackdropBlurWorkerAsync(CancellationToken cancellationToken)
@@ -572,26 +674,32 @@ public sealed partial class DockWindow : Window
             if (_disposed || _iconMenuOpen || _backdropBlurRequest == null ||
                 !BlurModes.IsEnabled(_app.State.Settings.BlurMode))
                 return;
-            if (_blurTexture == null || _blurTextureWidth != frame.Width || _blurTextureHeight != frame.Height)
-            {
-                _blurTexture = new WriteableBitmap(frame.Width, frame.Height);
-                _blurTextureWidth = frame.Width;
-                _blurTextureHeight = frame.Height;
-            }
-            using (Stream stream = _blurTexture.PixelBuffer.AsStream())
-            {
-                stream.Position = 0;
-                stream.Write(frame.Pixels, 0, frame.Length);
-            }
-            _blurTexture.Invalidate();
-            if (!ReferenceEquals(CapsuleBlurImage.Source, _blurTexture))
-                CapsuleBlurImage.Source = _blurTexture;
-            CapsuleBlurImage.Visibility = Visibility.Visible;
+            DisplayBlurFrame(frame);
         }
         finally
         {
             frame.Return();
         }
+    }
+
+    /// <summary>Copy a completed opaque BGRA frame into the one backdrop bitmap.</summary>
+    private void DisplayBlurFrame(BlurFrame frame)
+    {
+        if (_blurTexture == null || _blurTextureWidth != frame.Width || _blurTextureHeight != frame.Height)
+        {
+            _blurTexture = new WriteableBitmap(frame.Width, frame.Height);
+            _blurTextureWidth = frame.Width;
+            _blurTextureHeight = frame.Height;
+        }
+        using (Stream stream = _blurTexture.PixelBuffer.AsStream())
+        {
+            stream.Position = 0;
+            stream.Write(frame.Pixels, 0, frame.Length);
+        }
+        _blurTexture.Invalidate();
+        if (!ReferenceEquals(CapsuleBlurImage.Source, _blurTexture))
+            CapsuleBlurImage.Source = _blurTexture;
+        CapsuleBlurImage.Visibility = Visibility.Visible;
     }
 
     private void DiscardPendingBlurFrame()
@@ -632,14 +740,15 @@ public sealed partial class DockWindow : Window
     private void RefreshBackdropBlur()
     {
         if (_disposed) return;
+        string blurMode = BlurModes.Normalize(_app.State.Settings.BlurMode);
         if (_iconMenuOpen)
         {
             // Keep the already blurred canvas visible, but do not sample our
             // own open flyout into the next frame.
-            PauseBackdropBlurCapture();
+            if (blurMode == BlurModes.Live) PauseBackdropBlurCapture();
             return;
         }
-        if (!BlurModes.IsEnabled(_app.State.Settings.BlurMode))
+        if (blurMode == BlurModes.Off)
         {
             Volatile.Write(ref _backdropBlurRequest, null);
             return;
@@ -651,11 +760,17 @@ public sealed partial class DockWindow : Window
             Volatile.Write(ref _backdropBlurRequest, null);
             return;
         }
-        // 模糊 (Desktop) always reads the desktop shell layer, even while the
-        // Dock is summoned. Only 实时模糊 upgrades to the live composited screen
-        // once the Dock really owns the foreground.
-        bool foregroundCapture = BlurModes.Normalize(_app.State.Settings.BlurMode) == BlurModes.Live &&
-            _backdropForegroundLayer;
+        if (blurMode == BlurModes.Wallpaper)
+        {
+            // No request and no worker: prepare (once) and reuse a single
+            // static, wallpaper-only bitmap.
+            Volatile.Write(ref _backdropBlurRequest, null);
+            EnsureWallpaperBlurFrame();
+            return;
+        }
+        // Only 实时模糊 uses live capture, and only it upgrades to the actual
+        // composited foreground once the Dock really owns the foreground.
+        bool foregroundCapture = _backdropForegroundLayer;
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
             _backdropCanvasScreenRect, _backdropCanvasWidthDip, _backdropCanvasHeightDip,
             BackdropBlurRenderer.BlurDipFromPercent(_app.State.Settings.BackgroundBlurPercent),
@@ -679,6 +794,8 @@ public sealed partial class DockWindow : Window
         int canvasBottom = Math.Max(target.Bottom, monitor.Monitor.Bottom);
         var canvas = new RectI(target.Left, target.Top, target.Right, canvasBottom);
         _backdropCanvasScreenRect = canvas;
+        _backdropMonitorScreenRect = monitor.Monitor;
+        _backdropScale = scale;
         _backdropCanvasWidthDip = canvas.Width / scale;
         _backdropCanvasHeightDip = canvas.Height / scale;
         if (Math.Abs(CapsuleBlurImage.Width - _backdropCanvasWidthDip) > 0.01)
@@ -1432,6 +1549,7 @@ public sealed partial class DockWindow : Window
         StopSlideAnimation();
         _springAnimating = false;
         StopForegroundWatch();
+        StopWallpaperBlur();
         Volatile.Write(ref _backdropBlurRequest, null);
         var blurCts = _backdropBlurCts;
         _backdropBlurCts = null;

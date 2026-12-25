@@ -100,14 +100,17 @@ public sealed partial class SettingsWindow : Window
         PosXSlider.Value = Math.Clamp(s.PositionX, 0, 100);
         PosYSlider.Value = Math.Clamp(s.PositionY, 0, 100);
         RadiusSlider.Value = Math.Clamp(s.CornerRadius, 0, 48);
-        BackgroundBlurModeCombo.SelectedIndex = BlurModes.Normalize(s.BlurMode) switch
+        string initialBlurMode = BlurModes.Normalize(s.BlurMode);
+        BackgroundBlurModeCombo.SelectedIndex = initialBlurMode switch
         {
             BlurModes.Off => 0,
-            BlurModes.Desktop => 1,
+            BlurModes.Wallpaper => 1,
             _ => 2,
         };
-        BackgroundBlurSlider.Value = Math.Clamp(s.BackgroundBlurPercent,
-            BackdropBlurRenderer.MinBlurPercent, BackdropBlurRenderer.MaxBlurPercent);
+        BackgroundBlurSlider.Value = initialBlurMode == BlurModes.Wallpaper
+            ? WallpaperBlurRenderer.FixedPercent
+            : Math.Clamp(s.BackgroundBlurPercent,
+                BackdropBlurRenderer.MinBlurPercent, BackdropBlurRenderer.MaxBlurPercent);
         // Setting the nonzero minimum in XAML can fail while the Slider's
         // initial Value is still 0; apply it after assigning a valid Value.
         BackgroundBlurSlider.Minimum = BackdropBlurRenderer.MinBlurPercent;
@@ -164,13 +167,18 @@ public sealed partial class SettingsWindow : Window
                 : "滑杆可实时改变 Dock 的圆角，最大 48°。";
         string blurMode = BlurModes.Normalize(s.BlurMode);
         bool blurEnabled = blurMode != BlurModes.Off;
-        BackgroundBlurSlider.IsEnabled = blurEnabled;
+        BackgroundBlurSlider.IsEnabled = blurMode == BlurModes.Live;
         BackgroundBlurValue.Opacity = blurEnabled ? 0.8 : 0.45;
-        BackgroundBlurValue.Text = blurEnabled ? $"{s.BackgroundBlurPercent:0}%" : "已关闭";
+        BackgroundBlurValue.Text = blurMode switch
+        {
+            BlurModes.Off => "已关闭",
+            BlurModes.Wallpaper => $"{WallpaperBlurRenderer.FixedPercent:0}%（固定）",
+            _ => $"{s.BackgroundBlurPercent:0}%",
+        };
         BackgroundBlurHint.Text = blurMode switch
         {
             BlurModes.Off => "通透：完全关闭背景模糊，不再采集或绘制模糊层，只保留 Dock 底色。",
-            BlurModes.Desktop => "模糊：仅使用桌面层（壁纸与桌面图标），不启用实时模糊。数值越大越模糊；拖动时立即更新。",
+            BlurModes.Wallpaper => "壁纸模糊：仅使用一张提前计算好的壁纸模糊图，固定 50%，不可调整，也不参与实时截图或计算。",
             _ => "实时模糊：Dock 在桌面层时使用桌面层内容，唤到前台后实时采样实际合成背景。数值越大越模糊；拖动时立即更新。",
         };
         BackgroundTransparencyValue.Text = $"{s.BackgroundTransparency:0}%";
@@ -240,8 +248,11 @@ public sealed partial class SettingsWindow : Window
         s.PositionX = Math.Round(PosXSlider.Value);
         s.PositionY = Math.Round(PosYSlider.Value);
         s.CornerRadius = Math.Round(RadiusSlider.Value);
-        s.BackgroundBlurPercent = Math.Clamp(Math.Round(BackgroundBlurSlider.Value),
-            BackdropBlurRenderer.MinBlurPercent, BackdropBlurRenderer.MaxBlurPercent);
+        if (BlurModes.Normalize(s.BlurMode) == BlurModes.Live)
+        {
+            s.BackgroundBlurPercent = Math.Clamp(Math.Round(BackgroundBlurSlider.Value),
+                BackdropBlurRenderer.MinBlurPercent, BackdropBlurRenderer.MaxBlurPercent);
+        }
         s.BackgroundTransparency = Math.Round(BackgroundTransparencySlider.Value);
         s.ClickAmplitude = Math.Round(ClickAmplitudeSlider.Value, 1);
         s.ClickDurationMs = Math.Round(ClickDurationSlider.Value);
@@ -276,6 +287,16 @@ public sealed partial class SettingsWindow : Window
 
     private void BackgroundBlurModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_loading) return;
+        if (BackgroundBlurModeCombo.SelectedItem is ComboBoxItem { Tag: string tag })
+        {
+            string selected = BlurModes.Normalize(tag);
+            _loading = true;
+            BackgroundBlurSlider.Value = selected == BlurModes.Wallpaper
+                ? WallpaperBlurRenderer.FixedPercent
+                : _app.State.Settings.BackgroundBlurPercent;
+            _loading = false;
+        }
         ApplySettingsFromControls();
     }
 

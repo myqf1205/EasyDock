@@ -11,13 +11,15 @@ public readonly record struct RectI(int Left, int Top, int Right, int Bottom)
 public static class BlurModes
 {
     public const string Off = "Off";          // 通透：no backdrop blur at all
-    public const string Desktop = "Desktop";  // 模糊：desktop-layer content only
-    public const string Live = "Live";        // 实时模糊：current layer-aware capture
+    public const string Wallpaper = "Wallpaper"; // 壁纸模糊：one precomputed wallpaper-only bitmap
+    public const string Live = "Live";        // 实时模糊：layer-aware live capture
 
     public static string Normalize(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         "off" or "clear" or "none" or "transparent" => Off,
-        "desktop" or "desktoponly" or "static" => Desktop,
+        // "Desktop" was the v2 name of the desktop-layer mode; it now maps to
+        // the fixed, precomputed wallpaper-only bitmap.
+        "desktop" or "desktoponly" or "static" or "wallpaper" => Wallpaper,
         _ => Live,
     };
 

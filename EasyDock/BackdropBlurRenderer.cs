@@ -451,7 +451,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
         }
     }
 
-    private static int BoxRadius(double sigma)
+    internal static int BoxRadius(double sigma)
     {
         if (sigma < 0.35) return 0;
         // Three box passes have variance r(r+1), a close Gaussian approximation.
@@ -459,7 +459,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
         return Math.Max(1, (int)Math.Round(r));
     }
 
-    private static void BoxBlurHorizontal(byte[] source, byte[] destination, int width, int height, int radius)
+    internal static void BoxBlurHorizontal(byte[] source, byte[] destination, int width, int height, int radius)
     {
         int window = radius * 2 + 1;
         double divide = 1.0 / window;
@@ -489,7 +489,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
         }
     }
 
-    private static void BoxBlurVertical(byte[] source, byte[] destination, int width, int height, int radius)
+    internal static void BoxBlurVertical(byte[] source, byte[] destination, int width, int height, int radius)
     {
         int window = radius * 2 + 1;
         double divide = 1.0 / window;

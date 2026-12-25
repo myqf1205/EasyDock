@@ -133,7 +133,7 @@
                                           SelectionChanged="BackgroundBlurModeCombo_SelectionChanged"
                                           AutomationProperties.Name="背景模糊模式">
                                     <ComboBoxItem Content="通透" Tag="Off" />
-                                    <ComboBoxItem Content="模糊" Tag="Desktop" />
+                                    <ComboBoxItem Content="壁纸模糊" Tag="Wallpaper" />
                                     <ComboBoxItem Content="实时模糊" Tag="Live" />
                                 </ComboBox>
 
@@ -185,7 +185,7 @@
                                         AutomationProperties.Name="背景底色透明度" />
                                 <TextBlock x:Name="BackgroundTransparencyHint" TextWrapping="Wrap"
                                            Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
-                                <TextBlock Text="背景模糊模式、模糊程度和底色透明度会立即应用到 Dock。窗口外围保持真正透明；“通透”会完全关闭模糊，只保留底色。"
+                                <TextBlock Text="背景模糊模式、模糊程度和底色透明度会立即应用到 Dock。窗口外围保持真正透明；“通透”会完全关闭模糊；“壁纸模糊”使用固定 50% 的预计算壁纸图，不参与实时计算。"
                                            TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
