@@ -892,7 +892,9 @@ public partial class App : Application
             case 6:
                 Log("STATE items=" + State.Items.Count + " monitor=" + State.Settings.MonitorDevice +
                     " pos=" + State.Settings.PositionX + "," + State.Settings.PositionY +
-                    " radius=" + State.Settings.CornerRadius);
+                    " radius=" + State.Settings.CornerRadius +
+                    " blurMode=" + State.Settings.BlurMode +
+                    " blurPercent=" + State.Settings.BackgroundBlurPercent);
                 break;
             case 7:
                 Dock?.TestSetHover((int)(lParam & 0xFFFF));

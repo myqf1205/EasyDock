@@ -35,8 +35,19 @@ internal sealed class BlurFrame
 /// </summary>
 internal sealed class BackdropBlurRenderer : IDisposable
 {
-    public const double MaxBlurDip = 40.0;
-    public const double DefaultBlurDip = 20.0;
+    public const double MinBlurDip = 1.0;
+    public const double MaxBlurDip = 20.0;
+    public const double MinBlurPercent = 20.0;
+    public const double MaxBlurPercent = 100.0;
+    public const double DefaultBlurPercent = 100.0;
+    public const double PercentPerDip = 5.0;
+
+    /// <summary>Convert the user-facing percentage (20–100%) to Gaussian blur sigma in DIP.</summary>
+    public static double BlurDipFromPercent(double percent)
+    {
+        if (!double.IsFinite(percent)) percent = DefaultBlurPercent;
+        return Math.Clamp(percent, MinBlurPercent, MaxBlurPercent) / PercentPerDip;
+    }
     // The backdrop is intentionally low-frequency after blurring. Rendering at
     // 60% of DIP resolution keeps the animated blur smooth while allowing a
     // higher frame rate and less memory bandwidth than a physical-pixel texture.

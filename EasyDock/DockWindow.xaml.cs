@@ -426,8 +426,8 @@ public sealed partial class DockWindow : Window
         if (_backdropVisualAnimation == BackdropVisualAnimation.None)
             CapsuleBlurImage.Opacity = 1.0;
 
-        bool live = _app.State.Settings.BackgroundBlur > 0.01;
-        if (live)
+        bool blurEnabled = BlurModes.IsEnabled(_app.State.Settings.BlurMode);
+        if (blurEnabled)
         {
             EnsureBackdropBlurTimer();
             RefreshBackdropBlur();
@@ -579,7 +579,7 @@ public sealed partial class DockWindow : Window
         try
         {
             if (_disposed || _iconMenuOpen || _backdropBlurRequest == null ||
-                _app.State.Settings.BackgroundBlur <= 0.01)
+                !BlurModes.IsEnabled(_app.State.Settings.BlurMode))
                 return;
             if (_blurTexture == null || _blurTextureWidth != frame.Width || _blurTextureHeight != frame.Height)
             {
@@ -647,7 +647,7 @@ public sealed partial class DockWindow : Window
             return;
         }
         var s = _app.State.Settings;
-        if (s.BackgroundBlur <= 0.01)
+        if (!BlurModes.IsEnabled(s.BlurMode))
         {
             sender.Stop();
             return;
@@ -665,7 +665,7 @@ public sealed partial class DockWindow : Window
             PauseBackdropBlurCapture();
             return;
         }
-        if (_app.State.Settings.BackgroundBlur <= 0.01)
+        if (!BlurModes.IsEnabled(_app.State.Settings.BlurMode))
         {
             Volatile.Write(ref _backdropBlurRequest, null);
             return;
@@ -677,9 +677,15 @@ public sealed partial class DockWindow : Window
             Volatile.Write(ref _backdropBlurRequest, null);
             return;
         }
+        // 模糊 (Desktop) always reads the desktop shell layer, even while the
+        // Dock is summoned. Only 实时模糊 upgrades to the live composited screen
+        // once the Dock really owns the foreground.
+        bool foregroundCapture = BlurModes.Normalize(_app.State.Settings.BlurMode) == BlurModes.Live &&
+            _backdropForegroundLayer;
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
             _backdropCanvasScreenRect, _backdropCanvasWidthDip, _backdropCanvasHeightDip,
-            _app.State.Settings.BackgroundBlur, _backdropForegroundLayer));
+            BackdropBlurRenderer.BlurDipFromPercent(_app.State.Settings.BackgroundBlurPercent),
+            foregroundCapture));
     }
 
     /// <summary>

@@ -100,7 +100,17 @@ public sealed partial class SettingsWindow : Window
         PosXSlider.Value = Math.Clamp(s.PositionX, 0, 100);
         PosYSlider.Value = Math.Clamp(s.PositionY, 0, 100);
         RadiusSlider.Value = Math.Clamp(s.CornerRadius, 0, 48);
-        BackgroundBlurSlider.Value = Math.Clamp(s.BackgroundBlur, 0, BackdropBlurRenderer.MaxBlurDip);
+        BackgroundBlurModeCombo.SelectedIndex = BlurModes.Normalize(s.BlurMode) switch
+        {
+            BlurModes.Off => 0,
+            BlurModes.Desktop => 1,
+            _ => 2,
+        };
+        BackgroundBlurSlider.Value = Math.Clamp(s.BackgroundBlurPercent,
+            BackdropBlurRenderer.MinBlurPercent, BackdropBlurRenderer.MaxBlurPercent);
+        // Setting the nonzero minimum in XAML can fail while the Slider's
+        // initial Value is still 0; apply it after assigning a valid Value.
+        BackgroundBlurSlider.Minimum = BackdropBlurRenderer.MinBlurPercent;
         BackgroundTransparencySlider.Value = Math.Clamp(s.BackgroundTransparency, 0, 100);
         ClickAmplitudeSlider.Value = Math.Clamp(s.ClickAmplitude, 0, 12);
         ClickDurationSlider.Value = Math.Clamp(s.ClickDurationMs, 180, 1000);
@@ -152,16 +162,23 @@ public sealed partial class SettingsWindow : Window
             : s.CornerRadius <= 2
                 ? "接近直角矩形。滑杆可实时改变 Dock 的圆角。"
                 : "滑杆可实时改变 Dock 的圆角，最大 48°。";
-        BackgroundBlurValue.Text = s.BackgroundBlur <= 0.01 ? "关闭" : $"{s.BackgroundBlur:0} DIP";
-        BackgroundBlurHint.Text = s.BackgroundBlur <= 0.01
-            ? "0：直接关闭背景模糊，不再采集或绘制模糊层。"
-            : "实时模糊 Dock 背后的画面；数值越大越模糊，0 可完全关闭。拖动时立即更新。";
+        string blurMode = BlurModes.Normalize(s.BlurMode);
+        bool blurEnabled = blurMode != BlurModes.Off;
+        BackgroundBlurSlider.IsEnabled = blurEnabled;
+        BackgroundBlurValue.Opacity = blurEnabled ? 0.8 : 0.45;
+        BackgroundBlurValue.Text = blurEnabled ? $"{s.BackgroundBlurPercent:0}%" : "已关闭";
+        BackgroundBlurHint.Text = blurMode switch
+        {
+            BlurModes.Off => "通透：完全关闭背景模糊，不再采集或绘制模糊层，只保留 Dock 底色。",
+            BlurModes.Desktop => "模糊：仅使用桌面层（壁纸与桌面图标），不启用实时模糊。数值越大越模糊；拖动时立即更新。",
+            _ => "实时模糊：Dock 在桌面层时使用桌面层内容，唤到前台后实时采样实际合成背景。数值越大越模糊；拖动时立即更新。",
+        };
         BackgroundTransparencyValue.Text = $"{s.BackgroundTransparency:0}%";
         BackgroundTransparencyHint.Text = s.BackgroundTransparency >= 99.5
-            ? "100%：只去掉底色，不影响已开启的实时模糊。"
+            ? "100%：只去掉底色，不影响背景模糊层。"
             : s.BackgroundTransparency <= 0.01
                 ? "0%：保留完整的底色；只调整底色浓度，不影响模糊程度。"
-                : "数值越高底色越淡，不影响实时模糊程度；100% 时只去掉底色。";
+                : "数值越高底色越淡，不影响背景模糊程度；100% 时只去掉底色。";
         ClickAmplitudeValue.Text = $"{s.ClickAmplitude:0.0} DIP";
         ClickDurationValue.Text = $"{s.ClickDurationMs:0} ms";
         ClickFeedbackHint.Text = s.ClickAmplitude <= 0.01
@@ -217,11 +234,14 @@ public sealed partial class SettingsWindow : Window
         var s = _app.State.Settings;
         if (ThemeModeCombo.SelectedItem is ComboBoxItem { Tag: string themeMode })
             s.ThemeMode = AppTheme.Normalize(themeMode);
+        if (BackgroundBlurModeCombo.SelectedItem is ComboBoxItem { Tag: string blurMode })
+            s.BlurMode = BlurModes.Normalize(blurMode);
         if (MonitorCombo.SelectedItem is MonitorInfo m) s.MonitorDevice = m.DeviceName;
         s.PositionX = Math.Round(PosXSlider.Value);
         s.PositionY = Math.Round(PosYSlider.Value);
         s.CornerRadius = Math.Round(RadiusSlider.Value);
-        s.BackgroundBlur = Math.Round(BackgroundBlurSlider.Value);
+        s.BackgroundBlurPercent = Math.Clamp(Math.Round(BackgroundBlurSlider.Value),
+            BackdropBlurRenderer.MinBlurPercent, BackdropBlurRenderer.MaxBlurPercent);
         s.BackgroundTransparency = Math.Round(BackgroundTransparencySlider.Value);
         s.ClickAmplitude = Math.Round(ClickAmplitudeSlider.Value, 1);
         s.ClickDurationMs = Math.Round(ClickDurationSlider.Value);
@@ -250,6 +270,11 @@ public sealed partial class SettingsWindow : Window
     }
 
     private void BackgroundBlurSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        ApplySettingsFromControls();
+    }
+
+    private void BackgroundBlurModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         ApplySettingsFromControls();
     }
@@ -378,7 +403,8 @@ public sealed partial class SettingsWindow : Window
         s.PositionX = 50;
         s.PositionY = 100;
         s.CornerRadius = 38;
-        s.BackgroundBlur = BackdropBlurRenderer.DefaultBlurDip;
+        s.BlurMode = BlurModes.Live;
+        s.BackgroundBlurPercent = BackdropBlurRenderer.DefaultBlurPercent;
         s.BackgroundTransparency = 0;
         s.ClickAmplitude = 5.0;
         s.ClickDurationMs = 520;
@@ -390,7 +416,8 @@ public sealed partial class SettingsWindow : Window
         PosXSlider.Value = s.PositionX;
         PosYSlider.Value = s.PositionY;
         RadiusSlider.Value = s.CornerRadius;
-        BackgroundBlurSlider.Value = s.BackgroundBlur;
+        BackgroundBlurModeCombo.SelectedIndex = 2;
+        BackgroundBlurSlider.Value = s.BackgroundBlurPercent;
         BackgroundTransparencySlider.Value = s.BackgroundTransparency;
         ClickAmplitudeSlider.Value = s.ClickAmplitude;
         ClickDurationSlider.Value = s.ClickDurationMs;

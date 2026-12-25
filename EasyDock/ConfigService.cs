@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.Json;
 
 namespace EasyDock;
@@ -19,7 +19,7 @@ public sealed class DockConfigFile
 public sealed class ConfigService
 {
     public const string FormatName = "EasyDock.Config";
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2; // v2: BlurMode + BackgroundBlurPercent (v1 stores legacy BackgroundBlur DIP)
     private const int MaximumItems = 32;
 
     private static readonly JsonSerializerOptions JsonOptions = new()

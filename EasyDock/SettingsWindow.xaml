@@ -128,6 +128,15 @@
 
                                 <Border Height="1" Background="{ThemeResource EasyDockDividerBrush}" Margin="0,4" />
 
+                                <ComboBox x:Name="BackgroundBlurModeCombo" HorizontalAlignment="Stretch"
+                                          Header="背景模糊模式"
+                                          SelectionChanged="BackgroundBlurModeCombo_SelectionChanged"
+                                          AutomationProperties.Name="背景模糊模式">
+                                    <ComboBoxItem Content="通透" Tag="Off" />
+                                    <ComboBoxItem Content="模糊" Tag="Desktop" />
+                                    <ComboBoxItem Content="实时模糊" Tag="Live" />
+                                </ComboBox>
+
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -153,7 +162,7 @@
                                     <TextBlock x:Name="BackgroundBlurValue" Grid.Column="1"
                                                Foreground="{ThemeResource EasyDockPrimaryTextBrush}" Opacity="0.8" />
                                 </Grid>
-                                <Slider x:Name="BackgroundBlurSlider" Minimum="0" Maximum="40" StepFrequency="1"
+                                <Slider x:Name="BackgroundBlurSlider" Minimum="0" Maximum="100" StepFrequency="5"
                                         ValueChanged="BackgroundBlurSlider_ValueChanged"
                                         AutomationProperties.Name="背景模糊程度" />
                                 <TextBlock x:Name="BackgroundBlurHint" TextWrapping="Wrap"
@@ -176,7 +185,7 @@
                                         AutomationProperties.Name="背景底色透明度" />
                                 <TextBlock x:Name="BackgroundTransparencyHint" TextWrapping="Wrap"
                                            Opacity="0.65" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
-                                <TextBlock Text="圆角、实时模糊和底色透明度会立即应用到 Dock。窗口外围保持真正透明；模糊程度为 0 时直接关闭模糊，只保留底色。"
+                                <TextBlock Text="背景模糊模式、模糊程度和底色透明度会立即应用到 Dock。窗口外围保持真正透明；“通透”会完全关闭模糊，只保留底色。"
                                            TextWrapping="Wrap" Opacity="0.72" FontSize="12" Foreground="{ThemeResource EasyDockPrimaryTextBrush}" />
                             </StackPanel>
                         </Border>
