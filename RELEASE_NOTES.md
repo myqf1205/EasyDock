@@ -1,6 +1,6 @@
 # EasyDock v1.0.2-beta
 
-Release date: 2026-12-24
+Release date: 2026-12-25
 
 EasyDock is a native Windows desktop dock built with C# / .NET 10 and WinUI 3. The `beta` suffix is part of the version number, not the product name.
 
