@@ -24,14 +24,14 @@ internal sealed class BlurFrame
 }
 
 /// <summary>
-/// Captures and blurs the full screen-anchored Dock/backdrop area. In the
-/// desktop layer it renders the desktop shell itself (wallpaper + icons) via
-/// PrintWindow; in the foreground layer it captures the composited screen
-/// behind the Dock. The live capsule shape is applied afterwards as a fast
-/// composition clip, so motion never waits for or moves the blurred pixels.
-///
-/// Foreground capture excludes our window only for the duration of BitBlt, so
-/// the Dock cannot capture itself. All pixels stay in memory.
+/// Captures and blurs the background of the screen-anchored Dock canvas.
+/// - A desktop-layer snapshot is rendered once via PrintWindow (wallpaper and
+///   icons, never foreground windows). The caller discards it while the Dock is
+///   still behind the desktop layer; it is not a 30 fps capture source.
+/// - Foreground capture is a fast BitBlt of the composited screen. The Dock is
+///   kept excluded from capture for the whole foreground session by the caller
+///   so repeated affinity changes never disturb desktop composition.
+/// All pixels stay in memory.
 /// </summary>
 internal sealed class BackdropBlurRenderer : IDisposable
 {
@@ -56,14 +56,12 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private const uint SrcCopy = 0x00CC0020;
     private const uint CaptureBlt = 0x40000000;
     private const uint DibRgbColors = 0;
-    private const uint WdaExcludeFromCapture = 0x00000011;
     private const uint PwRenderFullContent = 2;
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;
     private const int SmCxVirtualScreen = 78;
     private const int SmCyVirtualScreen = 79;
 
-    private readonly IntPtr _hwnd;
     private IntPtr _memoryDc;
     private IntPtr _bitmap;
     private IntPtr _originalBitmap;
@@ -89,11 +87,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private double _lastBlurDip;
     private ulong _lastCaptureHash;
     private bool _disposed;
-
-    public BackdropBlurRenderer(IntPtr hwnd)
-    {
-        _hwnd = hwnd;
-    }
 
     /// <summary>
     /// Render one frame. Returns null when the requested rectangle is outside
@@ -292,7 +285,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
 
         IntPtr screenDc = GetDC(IntPtr.Zero);
         if (screenDc == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "GetDC(screen) failed");
-        bool excluded = false;
         try
         {
             if (_memoryDc == IntPtr.Zero)
@@ -311,27 +303,14 @@ internal sealed class BackdropBlurRenderer : IDisposable
 
             if (foregroundCapture)
             {
-                // Topmost/foreground mode: capture the actual composited screen
-                // behind the Dock. WDA_EXCLUDEFROMCAPTURE is enabled only for
-                // the synchronous BitBlt and reset immediately afterwards.
-                if (!SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowDisplayAffinity failed");
-                excluded = true;
-                try
-                {
-                    bool copied = BitBlt(_memoryDc, 0, 0, width, height, screenDc, rect.Left, rect.Top,
-                        SrcCopy | CaptureBlt);
-                    int error = copied ? 0 : Marshal.GetLastWin32Error();
-                    if (!copied) throw new Win32Exception(error, "BitBlt(screen) failed");
-                }
-                finally
-                {
-                    if (excluded)
-                    {
-                        _ = SetWindowDisplayAffinity(_hwnd, 0);
-                        excluded = false;
-                    }
-                }
+                // The Dock keeps WDA_EXCLUDEFROMCAPTURE for the whole
+                // foreground session. Toggling it around each BitBlt made DWM
+                // re-evaluate the top-level window 30 times a second and could
+                // stall composition for the entire desktop.
+                bool copied = BitBlt(_memoryDc, 0, 0, width, height, screenDc, rect.Left, rect.Top,
+                    SrcCopy | CaptureBlt);
+                int error = copied ? 0 : Marshal.GetLastWin32Error();
+                if (!copied) throw new Win32Exception(error, "BitBlt(screen) failed");
             }
             else
             {
@@ -381,7 +360,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
         }
         finally
         {
-            if (excluded) _ = SetWindowDisplayAffinity(_hwnd, 0);
             _ = ReleaseDC(IntPtr.Zero, screenDc);
         }
     }
@@ -548,10 +526,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);

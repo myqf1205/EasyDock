@@ -141,6 +141,9 @@ public sealed partial class DockWindow : Window
     private int _blurTextureHeight;
     private bool _backdropBlurErrorLogged;
     private bool _backdropForegroundLayer;
+    private bool _captureExclusionActive;
+    private bool _captureExclusionErrorLogged;
+    private long _backdropBlurRevision;
     private CancellationTokenSource? _wallpaperBlurCts;
     private string? _wallpaperBlurKey;
     private bool _wallpaperBlurErrorLogged;
@@ -158,7 +161,7 @@ public sealed partial class DockWindow : Window
     private enum BackdropVisualAnimation { None, PopIn, Sink }
 
     private sealed record BackdropBlurRequest(RectI ScreenRect, double SurfaceWidthDip, double SurfaceHeightDip,
-        double BlurDip, bool ForegroundCapture);
+        double BlurDip, bool ForegroundCapture, long Revision);
 
     public IntPtr Hwnd => _hwnd;
     public bool IsSummonedOrAnimating => _mode == DockMode.Foreground || _mode == DockMode.AnimatingIn;
@@ -432,6 +435,7 @@ public sealed partial class DockWindow : Window
             CapsuleBlurImage.Opacity = 1.0;
 
         string blurMode = BlurModes.Normalize(_app.State.Settings.BlurMode);
+        if (blurMode != BlurModes.Live) SetCaptureExclusion(false);
         if (blurMode == BlurModes.Live)
         {
             StopWallpaperBlur();
@@ -580,9 +584,10 @@ public sealed partial class DockWindow : Window
 
     private async Task RunBackdropBlurWorkerAsync(CancellationToken cancellationToken)
     {
-        using var renderer = new BackdropBlurRenderer(_hwnd);
+        using var renderer = new BackdropBlurRenderer();
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(BlurFrameIntervalMs));
         bool hasCaptureResources = false;
+        BackdropBlurRequest? lastDesktopSnapshot = null;
         try
         {
             while (await timer.WaitForNextTickAsync(cancellationToken))
@@ -595,8 +600,16 @@ public sealed partial class DockWindow : Window
                         renderer.Reset();
                         hasCaptureResources = false;
                     }
+                    lastDesktopSnapshot = null;
                     continue;
                 }
+
+                // PrintWindow of the shell is expensive and serializes with DWM.
+                // While the Dock sits on the desktop layer, take one snapshot
+                // for each explicit request and reuse the existing frame until
+                // geometry or settings actually change. Only the foreground
+                // (screen composited behind the summoned Dock) is live at 30Hz.
+                if (!request.ForegroundCapture && request == lastDesktopSnapshot) continue;
 
                 hasCaptureResources = true;
                 BlurFrame? frame;
@@ -613,9 +626,12 @@ public sealed partial class DockWindow : Window
                     // the last valid frame visible instead of disabling blur.
                     renderer.Reset();
                     hasCaptureResources = false;
+                    lastDesktopSnapshot = null;
                     _ = _uiQueue.TryEnqueue(() => LogBackdropBlurRetry(ex));
                     continue;
                 }
+                if (request.ForegroundCapture) lastDesktopSnapshot = null;
+                else lastDesktopSnapshot = request;
                 if (frame == null) continue;
                 if (cancellationToken.IsCancellationRequested)
                 {
@@ -737,10 +753,35 @@ public sealed partial class DockWindow : Window
         _app.Log("Live backdrop capture busy; retrying: " + ex.Message);
     }
 
+    /// <summary>
+    /// WDA_EXCLUDEFROMCAPTURE stays on for the whole foreground session. The
+    /// previous per-frame on/off toggle made DWM re-evaluate the window every
+    /// 33ms, which caused desktop-wide stalls even though CPU looked idle.
+    /// </summary>
+    private bool SetCaptureExclusion(bool enabled)
+    {
+        if (_captureExclusionActive == enabled) return true;
+        uint affinity = enabled ? NativeMethods.WDA_EXCLUDEFROMCAPTURE : 0;
+        if (!NativeMethods.SetWindowDisplayAffinity(_hwnd, affinity))
+        {
+            if (!_captureExclusionErrorLogged)
+            {
+                _captureExclusionErrorLogged = true;
+                _app.Log("SetWindowDisplayAffinity(" + enabled + ") failed: " + Marshal.GetLastWin32Error());
+            }
+            return false;
+        }
+        _captureExclusionErrorLogged = false;
+        _captureExclusionActive = enabled;
+        return true;
+    }
+
     private void RefreshBackdropBlur()
     {
         if (_disposed) return;
         string blurMode = BlurModes.Normalize(_app.State.Settings.BlurMode);
+        bool wantCaptureExclusion = blurMode == BlurModes.Live && _backdropForegroundLayer;
+        bool exclusionReady = SetCaptureExclusion(wantCaptureExclusion);
         if (_iconMenuOpen)
         {
             // Keep the already blurred canvas visible, but do not sample our
@@ -770,11 +811,12 @@ public sealed partial class DockWindow : Window
         }
         // Only 实时模糊 uses live capture, and only it upgrades to the actual
         // composited foreground once the Dock really owns the foreground.
-        bool foregroundCapture = _backdropForegroundLayer;
+        bool foregroundCapture = _backdropForegroundLayer && exclusionReady;
+        long revision = ++_backdropBlurRevision;
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
             _backdropCanvasScreenRect, _backdropCanvasWidthDip, _backdropCanvasHeightDip,
             BackdropBlurRenderer.BlurDipFromPercent(_app.State.Settings.BackgroundBlurPercent),
-            foregroundCapture));
+            foregroundCapture, revision));
     }
 
     /// <summary>
@@ -1549,6 +1591,7 @@ public sealed partial class DockWindow : Window
         StopSlideAnimation();
         _springAnimating = false;
         StopForegroundWatch();
+        SetCaptureExclusion(false);
         StopWallpaperBlur();
         Volatile.Write(ref _backdropBlurRequest, null);
         var blurCts = _backdropBlurCts;
