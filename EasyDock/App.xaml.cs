@@ -205,7 +205,7 @@ public partial class App : Application
                 try
                 {
                     if (_noAutoSummon) Dock?.ShowAtBottom();
-                    else Dock?.SummonDock();
+                    else Dock?.SummonFromStartup();
                     if (_openSettingsOnStart) ShowSettings();
                 }
                 catch (Exception ex)

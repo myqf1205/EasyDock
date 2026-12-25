@@ -15,19 +15,23 @@
           DragOver="RootGrid_DragOver"
           DragLeave="RootGrid_DragLeave"
           Drop="RootGrid_Drop">
+        <!-- Screen-anchored blurred backdrop canvas. It is outside AnimatedRoot,
+             so it never inherits the Dock's pop/slide scale. A composition clip
+             reveals only the live capsule silhouette on top of this canvas. -->
+        <Image x:Name="CapsuleBlurImage"
+               HorizontalAlignment="Left" VerticalAlignment="Top"
+               Stretch="Fill"
+               Visibility="Collapsed"
+               IsHitTestVisible="False">
+            <Image.RenderTransform>
+                <TranslateTransform x:Name="BackdropCanvasTransform" />
+            </Image.RenderTransform>
+        </Image>
         <Grid x:Name="AnimatedRoot"
               Width="360" Height="110"
               HorizontalAlignment="Left" VerticalAlignment="Top"
               IsHitTestVisible="False"
               RenderTransformOrigin="0.5,1">
-            <!-- One fixed-coordinate blurred surface covers the full window
-                 width. Its bitmap is masked to the live capsule shape so hover
-                 layout changes reveal pixels instead of stretching the image. -->
-            <Image x:Name="CapsuleBlurImage"
-                   Height="84" VerticalAlignment="Bottom"
-                   Stretch="Fill"
-                   Visibility="Collapsed"
-                   IsHitTestVisible="False" />
             <Grid x:Name="CapsuleHost" Height="84" VerticalAlignment="Bottom">
                 <Border x:Name="CapsuleOverlay"
                         Margin="1" CornerRadius="38"

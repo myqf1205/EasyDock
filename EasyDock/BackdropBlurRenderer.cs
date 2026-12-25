@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace EasyDock;
 
-/// <summary>A pooled BGRA8 (premultiplied) frame handed from the render worker to the UI thread.</summary>
+/// <summary>A pooled opaque BGRA8 frame handed from the render worker to the UI thread.</summary>
 internal sealed class BlurFrame
 {
     public BlurFrame(byte[] pixels, int width, int height, int length)
@@ -24,12 +24,14 @@ internal sealed class BlurFrame
 }
 
 /// <summary>
-/// Captures the desktop pixels immediately behind the Dock capsule and renders
-/// a continuously updated, variable-radius frosted-glass backdrop.
+/// Captures and blurs the full screen-anchored Dock/backdrop area. In the
+/// desktop layer it renders the desktop shell itself (wallpaper + icons) via
+/// PrintWindow; in the foreground layer it captures the composited screen
+/// behind the Dock. The live capsule shape is applied afterwards as a fast
+/// composition clip, so motion never waits for or moves the blurred pixels.
 ///
-/// The capture excludes our window only for the duration of BitBlt, so the Dock
-/// does not capture itself (which would create a feedback tunnel). All pixels
-/// stay in memory and are replaced by the next frame.
+/// Foreground capture excludes our window only for the duration of BitBlt, so
+/// the Dock cannot capture itself. All pixels stay in memory.
 /// </summary>
 internal sealed class BackdropBlurRenderer : IDisposable
 {
@@ -44,6 +46,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private const uint CaptureBlt = 0x40000000;
     private const uint DibRgbColors = 0;
     private const uint WdaExcludeFromCapture = 0x00000011;
+    private const uint PwRenderFullContent = 2;
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;
     private const int SmCxVirtualScreen = 78;
@@ -56,8 +59,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private int _captureWidth;
     private int _captureHeight;
     private byte[] _capture = Array.Empty<byte>();
-    private byte[] _blocked = Array.Empty<byte>();
-    private byte[] _rowHasVisible = Array.Empty<byte>();
     private byte[] _work = Array.Empty<byte>();
     private byte[] _scratch = Array.Empty<byte>();
     private byte[] _output = Array.Empty<byte>();
@@ -68,9 +69,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private double _lastSurfaceHeightDip;
     private double _lastBlurDip;
     private ulong _lastCaptureHash;
-    private double _lastMaskLeftDip;
-    private double _lastMaskWidthDip;
-    private double _lastCornerRadiusDip;
     private bool _disposed;
 
     public BackdropBlurRenderer(IntPtr hwnd)
@@ -78,19 +76,14 @@ internal sealed class BackdropBlurRenderer : IDisposable
         _hwnd = hwnd;
     }
 
-    /// <summary>True when the last Render found no unobstructed capture pixels.</summary>
-    public bool LastFrameFullyOccluded { get; private set; }
-
     /// <summary>
     /// Render one frame. Returns null when the requested rectangle is outside
     /// the virtual screen (for example during the off-screen slide-in frame).
     /// </summary>
     public BlurFrame? Render(RectI screenRect, double surfaceWidthDip, double surfaceHeightDip,
-        double maskLeftDip, double maskWidthDip, double cornerRadiusDip, double blurDip,
-        RectI[] occluders)
+        double blurDip, bool foregroundCapture)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        LastFrameFullyOccluded = false;
         if (screenRect.Width < 2 || screenRect.Height < 2 || surfaceWidthDip < 2 || surfaceHeightDip < 2)
             return null;
 
@@ -103,79 +96,64 @@ internal sealed class BackdropBlurRenderer : IDisposable
             screenRect.Right > virtualX + virtualWidth || screenRect.Bottom > virtualY + virtualHeight)
             return null;
 
-        if (!Capture(screenRect)) return null;
-        if (!ApplyOccluders(screenRect, occluders))
-        {
-            LastFrameFullyOccluded = true;
-            _hasBlurredFrame = false;
-            return null;
-        }
+        if (!Capture(screenRect, foregroundCapture)) return null;
         ulong captureHash = CaptureHash(screenRect.Width, screenRect.Height);
-        bool sameBlurredFrame = _hasBlurredFrame &&
+        if (_hasBlurredFrame &&
             surfaceWidthDip == _lastSurfaceWidthDip &&
             surfaceHeightDip == _lastSurfaceHeightDip &&
             blurDip == _lastBlurDip &&
-            captureHash == _lastCaptureHash;
-        if (sameBlurredFrame &&
-            maskLeftDip == _lastMaskLeftDip &&
-            maskWidthDip == _lastMaskWidthDip &&
-            cornerRadiusDip == _lastCornerRadiusDip)
+            captureHash == _lastCaptureHash)
         {
-            // No pixel behind the Dock, blur radius or capsule-mask geometry
-            // changed. Keep the frame already on screen.
+            // No background pixel and no blur parameter changed. The UI keeps
+            // the frame already on screen; its clip still animates at full rate.
             return null;
         }
 
-        if (!sameBlurredFrame)
+        int wantWidth = Math.Max(16, (int)Math.Ceiling(surfaceWidthDip * TextureScale));
+        int wantHeight = Math.Max(16, (int)Math.Ceiling(surfaceHeightDip * TextureScale));
+        int newOutputWidth = (wantWidth + 15) / 16 * 16;
+        int newOutputHeight = wantHeight;
+        if (newOutputWidth != _outputWidth || newOutputHeight != _outputHeight)
         {
-            int wantWidth = Math.Max(16, (int)Math.Ceiling(surfaceWidthDip * TextureScale));
-            int wantHeight = Math.Max(16, (int)Math.Ceiling(surfaceHeightDip * TextureScale));
-            // Quantise the width so small DPI/window rounding changes do not
-            // allocate a new texture. Height follows the icon-size setting.
-            int newOutputWidth = (wantWidth + 15) / 16 * 16;
-            int newOutputHeight = wantHeight;
-            if (newOutputWidth != _outputWidth || newOutputHeight != _outputHeight)
-            {
-                _outputWidth = newOutputWidth;
-                _outputHeight = newOutputHeight;
-                _work = new byte[_outputWidth * _outputHeight * 3];
-                _scratch = new byte[_work.Length];
-                _output = new byte[_outputWidth * _outputHeight * 4];
-            }
-
-            Resample(screenRect.Width, screenRect.Height, _outputWidth, _outputHeight);
-
-            double aspectScale = Math.Sqrt(
-                (_outputWidth / surfaceWidthDip) * (_outputHeight / surfaceHeightDip));
-            double sigma = Math.Max(0.0, blurDip * aspectScale);
-            int radius = BoxRadius(sigma);
-            radius = Math.Min(radius, (Math.Min(_outputWidth, _outputHeight) - 1) / 2);
-            if (radius > 0)
-            {
-                for (int pass = 0; pass < 3; ++pass)
-                {
-                    BoxBlurHorizontal(_work, _scratch, _outputWidth, _outputHeight, radius);
-                    BoxBlurVertical(_scratch, _work, _outputWidth, _outputHeight, radius);
-                }
-            }
-            _hasBlurredFrame = true;
-            _lastSurfaceWidthDip = surfaceWidthDip;
-            _lastSurfaceHeightDip = surfaceHeightDip;
-            _lastBlurDip = blurDip;
-            _lastCaptureHash = captureHash;
+            _outputWidth = newOutputWidth;
+            _outputHeight = newOutputHeight;
+            _work = new byte[_outputWidth * _outputHeight * 3];
+            _scratch = new byte[_work.Length];
+            _output = new byte[_outputWidth * _outputHeight * 4];
         }
 
-        // Hovering only changes the capsule-shaped alpha mask. The blurred
-        // background stays at fixed window coordinates and is revealed by it;
-        // it is never stretched to a new capsule width.
-        ComposePremultiplied(surfaceWidthDip, surfaceHeightDip, maskLeftDip, maskWidthDip, cornerRadiusDip);
-        // The worker keeps its scratch buffers and hands only a pooled copy to
-        // the UI thread, so the next capture can start without racing the display.
+        Resample(screenRect.Width, screenRect.Height, _outputWidth, _outputHeight);
+        double aspectScale = Math.Sqrt(
+            (_outputWidth / surfaceWidthDip) * (_outputHeight / surfaceHeightDip));
+        double sigma = Math.Max(0.0, blurDip * aspectScale);
+        int radius = BoxRadius(sigma);
+        radius = Math.Min(radius, (Math.Min(_outputWidth, _outputHeight) - 1) / 2);
+        if (radius > 0)
+        {
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                BoxBlurHorizontal(_work, _scratch, _outputWidth, _outputHeight, radius);
+                BoxBlurVertical(_scratch, _work, _outputWidth, _outputHeight, radius);
+            }
+        }
+
+        // Keep the blurred surface rectangular and opaque. The moving Dock
+        // silhouette is a composition clip on the UI thread, so it follows
+        // pointer/hover/animation without waiting for capture or blur.
+        for (int source = 0, target = 0; source < _work.Length; source += 3, target += 4)
+        {
+            _output[target] = _work[source];
+            _output[target + 1] = _work[source + 1];
+            _output[target + 2] = _work[source + 2];
+            _output[target + 3] = 255;
+        }
         byte[] pixels = ArrayPool<byte>.Shared.Rent(_output.Length);
         Buffer.BlockCopy(_output, 0, pixels, 0, _output.Length);
-        _lastMaskLeftDip = maskLeftDip;
-        _lastMaskWidthDip = maskWidthDip;
-        _lastCornerRadiusDip = cornerRadiusDip;
+        _hasBlurredFrame = true;
+        _lastSurfaceWidthDip = surfaceWidthDip;
+        _lastSurfaceHeightDip = surfaceHeightDip;
+        _lastBlurDip = blurDip;
+        _lastCaptureHash = captureHash;
         return new BlurFrame(pixels, _outputWidth, _outputHeight, _output.Length);
     }
 
@@ -194,93 +172,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
             Array.Clear(_capture);
             _capture = Array.Empty<byte>();
         }
-        _blocked = Array.Empty<byte>();
-        _rowHasVisible = Array.Empty<byte>();
-    }
-
-    /// <summary>
-    /// Replace samples covered by windows above the Dock with the nearest
-    /// unobstructed desktop pixels. Occluded regions are not visible anyway,
-    /// but without this fill their colors would bleed into the visible capsule
-    /// through the blur kernel. Returns false when nothing is unobstructed.
-    /// </summary>
-    private bool ApplyOccluders(RectI surface, RectI[] occluders)
-    {
-        if (occluders.Length == 0) return true;
-        int width = _captureWidth;
-        int height = _captureHeight;
-        int pixelCount = width * height;
-        _blocked.AsSpan(0, pixelCount).Clear();
-        foreach (RectI clip in occluders)
-        {
-            int x0 = Math.Clamp(clip.Left - surface.Left, 0, width);
-            int x1 = Math.Clamp(clip.Right - surface.Left, 0, width);
-            int y0 = Math.Clamp(clip.Top - surface.Top, 0, height);
-            int y1 = Math.Clamp(clip.Bottom - surface.Top, 0, height);
-            if (x1 <= x0 || y1 <= y0) continue;
-            for (int y = y0; y < y1; ++y)
-                _blocked.AsSpan(y * width + x0, x1 - x0).Fill(1);
-        }
-
-        int firstGoodRow = -1;
-        for (int y = 0; y < height; ++y)
-        {
-            int row = y * width;
-            ReadOnlySpan<byte> blockedRow = _blocked.AsSpan(row, width);
-            int firstClear = -1;
-            for (int x = 0; x < width; ++x)
-            {
-                if (blockedRow[x] == 0)
-                {
-                    firstClear = x;
-                    break;
-                }
-            }
-            if (firstClear < 0)
-            {
-                _rowHasVisible[y] = 0;
-                continue;
-            }
-            _rowHasVisible[y] = 1;
-            if (firstGoodRow < 0) firstGoodRow = y;
-            for (int x = 0; x < firstClear; ++x) CopyCapturePixel(row, firstClear, x);
-            int lastClear = firstClear;
-            for (int x = firstClear + 1; x < width; ++x)
-            {
-                if (blockedRow[x] == 0) lastClear = x;
-                else CopyCapturePixel(row, lastClear, x);
-            }
-        }
-
-        if (firstGoodRow < 0)
-        {
-            Array.Clear(_capture, 0, _capture.Length);
-            return false;
-        }
-        int stride = width * 4;
-        int lastGoodRow = firstGoodRow;
-        for (int y = firstGoodRow + 1; y < height; ++y)
-        {
-            if (_rowHasVisible[y] != 0)
-            {
-                lastGoodRow = y;
-                continue;
-            }
-            Buffer.BlockCopy(_capture, lastGoodRow * stride, _capture, y * stride, stride);
-        }
-        for (int y = firstGoodRow - 1; y >= 0; --y)
-            Buffer.BlockCopy(_capture, firstGoodRow * stride, _capture, y * stride, stride);
-        return true;
-    }
-
-    private void CopyCapturePixel(int row, int sourceX, int targetX)
-    {
-        int source = (row + sourceX) * 4;
-        int target = (row + targetX) * 4;
-        _capture[target] = _capture[source];
-        _capture[target + 1] = _capture[source + 1];
-        _capture[target + 2] = _capture[source + 2];
-        _capture[target + 3] = _capture[source + 3];
     }
 
     private ulong CaptureHash(int width, int height)
@@ -320,7 +211,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
         _captureHeight = 0;
     }
 
-    private bool Capture(RectI rect)
+    private bool Capture(RectI rect, bool foregroundCapture)
     {
         int width = rect.Width;
         int height = rect.Height;
@@ -330,8 +221,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
             _captureWidth = width;
             _captureHeight = height;
             _capture = new byte[width * height * 4];
-            _blocked = new byte[width * height];
-            _rowHasVisible = new byte[height];
         }
 
         IntPtr screenDc = GetDC(IntPtr.Zero);
@@ -354,30 +243,62 @@ internal sealed class BackdropBlurRenderer : IDisposable
                 SelectObject(_memoryDc, _originalBitmap);
             }
 
-            // WDA_EXCLUDEFROMCAPTURE is supported from Windows 10 2004. Windows
-            // honors it immediately for BitBlt. Reset it in finally so the Dock
-            // remains visible to normal screenshots and screen recordings.
-            if (!SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowDisplayAffinity failed");
-            excluded = true;
-
-            IntPtr previous = SelectObject(_memoryDc, _bitmap);
-            try
+            if (foregroundCapture)
             {
-                bool copied = BitBlt(_memoryDc, 0, 0, width, height, screenDc, rect.Left, rect.Top, SrcCopy | CaptureBlt);
-                int error = copied ? 0 : Marshal.GetLastWin32Error();
-                if (!copied) throw new Win32Exception(error, "BitBlt(screen) failed");
-            }
-            finally
-            {
-                SelectObject(_memoryDc, previous);
-                // Keep the exclusion window as short as possible: only BitBlt
-                // needs to see the desktop without the Dock. Screenshots and
-                // recordings stay normal while GetDIBits and the blur run.
-                if (excluded)
+                // Topmost/foreground mode: capture the actual composited screen
+                // behind the Dock. WDA_EXCLUDEFROMCAPTURE is enabled only for
+                // the synchronous BitBlt and reset immediately afterwards.
+                if (!SetWindowDisplayAffinity(_hwnd, WdaExcludeFromCapture))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "SetWindowDisplayAffinity failed");
+                excluded = true;
+                IntPtr previous = SelectObject(_memoryDc, _bitmap);
+                try
                 {
-                    _ = SetWindowDisplayAffinity(_hwnd, 0);
-                    excluded = false;
+                    bool copied = BitBlt(_memoryDc, 0, 0, width, height, screenDc, rect.Left, rect.Top,
+                        SrcCopy | CaptureBlt);
+                    int error = copied ? 0 : Marshal.GetLastWin32Error();
+                    if (!copied) throw new Win32Exception(error, "BitBlt(screen) failed");
+                }
+                finally
+                {
+                    SelectObject(_memoryDc, previous);
+                    if (excluded)
+                    {
+                        _ = SetWindowDisplayAffinity(_hwnd, 0);
+                        excluded = false;
+                    }
+                }
+            }
+            else
+            {
+                // Desktop layer: capture the desktop shell window itself. It
+                // contains wallpaper and all desktop icons and excludes every
+                // ordinary application window, regardless of what covers the
+                // Dock visually. PrintWindow renders its live DWM content.
+                IntPtr desktop = GetShellWindow();
+                if (desktop == IntPtr.Zero)
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "GetShellWindow failed");
+                IntPtr previous = SelectObject(_memoryDc, _bitmap);
+                try
+                {
+                    if (!SetViewportOrgEx(_memoryDc, -rect.Left, -rect.Top, out Point oldOrigin))
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "SetViewportOrgEx failed");
+                    bool copied;
+                    int error;
+                    try
+                    {
+                        copied = PrintWindow(desktop, _memoryDc, PwRenderFullContent);
+                        error = copied ? 0 : Marshal.GetLastWin32Error();
+                    }
+                    finally
+                    {
+                        _ = SetViewportOrgEx(_memoryDc, oldOrigin.X, oldOrigin.Y, out _);
+                    }
+                    if (!copied) throw new Win32Exception(error, "PrintWindow(desktop) failed");
+                }
+                finally
+                {
+                    SelectObject(_memoryDc, previous);
                 }
             }
 
@@ -403,6 +324,12 @@ internal sealed class BackdropBlurRenderer : IDisposable
             if (excluded) _ = SetWindowDisplayAffinity(_hwnd, 0);
             _ = ReleaseDC(IntPtr.Zero, screenDc);
         }
+    }
+
+    private struct Point
+    {
+        public int X;
+        public int Y;
     }
 
     /// <summary>
@@ -530,47 +457,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
         }
     }
 
-    private void ComposePremultiplied(double surfaceWidthDip, double surfaceHeightDip,
-        double maskLeftDip, double maskWidthDip, double cornerRadiusDip)
-    {
-        int width = _outputWidth;
-        int height = _outputHeight;
-        double pixelWidthDip = surfaceWidthDip / width;
-        double pixelHeightDip = surfaceHeightDip / height;
-        double maskLeft = Math.Clamp(maskLeftDip, 0, surfaceWidthDip);
-        double maskWidth = Math.Clamp(maskWidthDip, 0, surfaceWidthDip - maskLeft);
-        double radius = Math.Clamp(cornerRadiusDip, 0, Math.Min(maskWidth, surfaceHeightDip) / 2.0);
-        double centerX = maskLeft + maskWidth / 2.0;
-        double halfWidth = maskWidth / 2.0;
-        double halfHeight = surfaceHeightDip / 2.0;
-        double innerHalfWidth = Math.Max(0, halfWidth - radius);
-        double innerHalfHeight = Math.Max(0, halfHeight - radius);
-
-        for (int y = 0; y < height; ++y)
-        {
-            double centerY = (y + 0.5) * pixelHeightDip;
-            double dy = Math.Abs(centerY - halfHeight) - innerHalfHeight;
-            for (int x = 0; x < width; ++x)
-            {
-                double pixelCenterX = (x + 0.5) * pixelWidthDip;
-                double dx = Math.Abs(pixelCenterX - centerX) - innerHalfWidth;
-                double outsideX = Math.Max(dx, 0);
-                double outsideY = Math.Max(dy, 0);
-                double distance = Math.Sqrt(outsideX * outsideX + outsideY * outsideY)
-                    + Math.Min(Math.Max(dx, dy), 0) - radius;
-                double edgeScale = Math.Min(pixelWidthDip, pixelHeightDip);
-                int alpha = (int)Math.Round(Math.Clamp(0.5 - distance / Math.Max(0.01, edgeScale), 0, 1) * 255);
-                int source = (y * width + x) * 3;
-                int target = (y * width + x) * 4;
-                // WriteableBitmap uses premultiplied BGRA8.
-                _output[target] = (byte)((_work[source] * alpha + 127) / 255);
-                _output[target + 1] = (byte)((_work[source + 1] * alpha + 127) / 255);
-                _output[target + 2] = (byte)((_work[source + 2] * alpha + 127) / 255);
-                _output[target + 3] = (byte)alpha;
-            }
-        }
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct BitmapInfoHeader
     {
@@ -606,6 +492,17 @@ internal sealed class BackdropBlurRenderer : IDisposable
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetShellWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetViewportOrgEx(IntPtr hdc, int x, int y, out Point oldOrigin);
 
     [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr CreateCompatibleDC(IntPtr hdc);

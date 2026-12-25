@@ -141,9 +141,20 @@ public sealed partial class DockWindow : Window
     private int _blurTextureWidth;
     private int _blurTextureHeight;
     private bool _backdropBlurErrorLogged;
+    private bool _backdropForegroundLayer;
+    private RectI _backdropCanvasScreenRect;
+    private double _backdropCanvasWidthDip;
+    private double _backdropCanvasHeightDip;
+    private BackdropVisualAnimation _backdropVisualAnimation;
+    private long _backdropVisualStartTick;
+    private double _backdropVisualScale = 1.0;
+    private double _backdropVisualOpacity = 1.0;
+    private CompositionRoundedRectangleGeometry? _backdropClipGeometry;
+
+    private enum BackdropVisualAnimation { None, PopIn, Sink }
 
     private sealed record BackdropBlurRequest(RectI ScreenRect, double SurfaceWidthDip, double SurfaceHeightDip,
-        double MaskLeftDip, double MaskWidthDip, double RadiusDip, double BlurDip, RectI[] Occluders);
+        double BlurDip, bool ForegroundCapture);
 
     public IntPtr Hwnd => _hwnd;
     public bool IsSummonedOrAnimating => _mode == DockMode.Foreground || _mode == DockMode.AnimatingIn;
@@ -271,7 +282,6 @@ public sealed partial class DockWindow : Window
         IconsCanvas.Height = WindowHeightDip;
         OverlayCanvas.Width = widthDip;
         OverlayCanvas.Height = WindowHeightDip;
-        CapsuleBlurImage.Height = CapsuleHeight;
         CapsuleHost.Height = CapsuleHeight;
         EmptyHint.Height = CapsuleHeight;
         // Resting capsule is centred inside the full window; the space on both
@@ -303,6 +313,7 @@ public sealed partial class DockWindow : Window
             CapsuleHost.Margin = new Thickness(0);
             ApplyHoverWindowWidths(emptyWidth);
             UpdateSlotIndicator();
+            UpdateBackdropGeometry();
             return;
         }
 
@@ -345,6 +356,7 @@ public sealed partial class DockWindow : Window
         CapsuleHost.Width = total;
         CapsuleHost.Margin = new Thickness(margin, 0, 0, 0);
         UpdateSlotIndicator();
+        UpdateBackdropGeometry();
     }
 
     private void ApplyHoverWindowWidths(double windowWidthDip)
@@ -411,7 +423,8 @@ public sealed partial class DockWindow : Window
         _capsuleOverlayBrush.Color = light
             ? Windows.UI.Color.FromArgb((byte)Math.Round(0xE6 * opacity), 0xF7, 0xF9, 0xFC)
             : Windows.UI.Color.FromArgb((byte)Math.Round(0x30 * opacity), 0x13, 0x1A, 0x28);
-        CapsuleBlurImage.Opacity = 1.0;
+        if (_backdropVisualAnimation == BackdropVisualAnimation.None)
+            CapsuleBlurImage.Opacity = 1.0;
 
         bool live = _app.State.Settings.BackgroundBlur > 0.01;
         if (live)
@@ -432,12 +445,10 @@ public sealed partial class DockWindow : Window
         }
     }
 
-    /// <summary>Hide the backdrop immediately when its layer is invalid (motion, occlusion or a popup).</summary>
-    private void HideBackdropBlurLayer()
+    /// <summary>Temporarily stop sampling while a Dock popup is open; keep the last backdrop visible.</summary>
+    private void PauseBackdropBlurCapture()
     {
         Volatile.Write(ref _backdropBlurRequest, null);
-        if (CapsuleBlurImage.Visibility != Visibility.Collapsed)
-            CapsuleBlurImage.Visibility = Visibility.Collapsed;
         DiscardPendingBlurFrame();
     }
 
@@ -495,12 +506,21 @@ public sealed partial class DockWindow : Window
                 }
 
                 hasCaptureResources = true;
-                BlurFrame? frame = renderer.Render(request.ScreenRect, request.SurfaceWidthDip,
-                    request.SurfaceHeightDip, request.MaskLeftDip, request.MaskWidthDip,
-                    request.RadiusDip, request.BlurDip, request.Occluders);
-                if (renderer.LastFrameFullyOccluded)
+                BlurFrame? frame;
+                try
                 {
-                    _ = _uiQueue.TryEnqueue(HideBackdropForFullOcclusion);
+                    frame = renderer.Render(request.ScreenRect, request.SurfaceWidthDip,
+                        request.SurfaceHeightDip, request.BlurDip, request.ForegroundCapture);
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Capture can briefly fail while the desktop is switching
+                    // composition/foreground (BitBlt/WDA is transiently busy).
+                    // Drop the cached surface and retry on the next tick; keep
+                    // the last valid frame visible instead of disabling blur.
+                    renderer.Reset();
+                    hasCaptureResources = false;
+                    _ = _uiQueue.TryEnqueue(() => LogBackdropBlurRetry(ex));
                     continue;
                 }
                 if (frame == null) continue;
@@ -583,15 +603,6 @@ public sealed partial class DockWindow : Window
         }
     }
 
-    private void HideBackdropForFullOcclusion()
-    {
-        if (_disposed || _backdropBlurRequest == null) return;
-        // The capture surface itself is completely behind windows above the
-        // Dock. Do not show a stale/invalid background; new frames keep coming
-        // and will reveal the blur again as soon as something is visible.
-        CapsuleBlurImage.Visibility = Visibility.Collapsed;
-    }
-
     private void DiscardPendingBlurFrame()
     {
         BlurFrame? pending;
@@ -621,6 +632,13 @@ public sealed partial class DockWindow : Window
         }
     }
 
+    private void LogBackdropBlurRetry(Exception ex)
+    {
+        if (_disposed || _backdropBlurErrorLogged) return;
+        _backdropBlurErrorLogged = true;
+        _app.Log("Live backdrop capture busy; retrying: " + ex.Message);
+    }
+
     private void BackdropBlurTimer_Tick(DispatcherQueueTimer sender, object args)
     {
         if (_disposed)
@@ -640,46 +658,153 @@ public sealed partial class DockWindow : Window
     private void RefreshBackdropBlur()
     {
         if (_disposed) return;
-        // The visual root is scaled/slid during pop-in and retract animations.
-        // Wait until it rests so captured pixels line up 1:1 with the backdrop.
-        if (_iconMenuOpen || (_mode != DockMode.Bottom && _mode != DockMode.Foreground))
+        if (_iconMenuOpen)
         {
-            HideBackdropBlurLayer();
+            // Keep the already blurred canvas visible, but do not sample our
+            // own open flyout into the next frame.
+            PauseBackdropBlurCapture();
             return;
         }
-        if (!NativeMethods.GetWindowRect(_hwnd, out var window))
+        if (_app.State.Settings.BackgroundBlur <= 0.01)
         {
-            HideBackdropBlurLayer();
+            Volatile.Write(ref _backdropBlurRequest, null);
             return;
         }
-
-        double maskWidthDip = _currentCapsuleWidthDip;
-        int surfaceWidth = window.Right - window.Left;
-        if (maskWidthDip <= 1 || CapsuleHeight <= 1 || surfaceWidth < 2)
+        UpdateBackdropGeometry();
+        if (_backdropCanvasScreenRect.Width < 2 || _backdropCanvasScreenRect.Height < 2 ||
+            _backdropCanvasWidthDip < 2 || _backdropCanvasHeightDip < 2)
         {
-            HideBackdropBlurLayer();
+            Volatile.Write(ref _backdropBlurRequest, null);
             return;
         }
-        double scale = NativeMethods.GetDpiForWindow(_hwnd) / 96.0;
-        if (!double.IsFinite(scale) || scale <= 0) scale = _app.GetSelectedMonitor().Scale;
-        // Capture the entire window width once and keep its coordinates fixed.
-        // The capsule is only an alpha mask over this surface; hover expansion
-        // reveals more of the same blurred pixels instead of stretching them.
-        int height = Math.Max(2, (int)Math.Round(CapsuleHeight * scale));
-        int left = window.Left;
-        int top = window.Bottom - height;
-        double surfaceWidthDip = surfaceWidth / scale;
-        double radius = Math.Min(_app.State.Settings.CornerRadius, CapsuleHeight / 2.0);
-        // Windows above the Dock in the desktop Z order are not part of its
-        // background. Pass their visible rectangles to the renderer so it can
-        // replace those samples from unobstructed neighbours before blurring;
-        // upper-window colors can then never bleed through the blur kernel.
-        RectI[] occluders = BackdropOcclusion.GetUpperOccluders(
-            _hwnd, new RectI(left, top, left + surfaceWidth, top + height));
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
-            new RectI(left, top, left + surfaceWidth, top + height),
-            surfaceWidthDip, CapsuleHeight, _currentCapsuleLeftDip, maskWidthDip,
-            radius, _app.State.Settings.BackgroundBlur, occluders));
+            _backdropCanvasScreenRect, _backdropCanvasWidthDip, _backdropCanvasHeightDip,
+            _app.State.Settings.BackgroundBlur, _backdropForegroundLayer));
+    }
+
+    /// <summary>
+    /// Keep a screen-anchored backdrop canvas that covers the resting Dock and
+    /// its whole visible slide path. The window moves during animation, so the
+    /// canvas gets the inverse offset and its clip describes the live capsule
+    /// silhouette in canvas coordinates. Both are updated for every slide tick.
+    /// </summary>
+    private void UpdateBackdropGeometry()
+    {
+        if (_disposed || !NativeMethods.GetWindowRect(_hwnd, out var currentRaw)) return;
+        var window = currentRaw.ToRectI();
+        var target = ComputeTargetRect(out var monitor);
+        double scale = NativeMethods.GetDpiForWindow(_hwnd) / 96.0;
+        if (!double.IsFinite(scale) || scale <= 0) scale = monitor.Scale;
+
+        int canvasBottom = Math.Max(target.Bottom, monitor.Monitor.Bottom);
+        var canvas = new RectI(target.Left, target.Top, target.Right, canvasBottom);
+        _backdropCanvasScreenRect = canvas;
+        _backdropCanvasWidthDip = canvas.Width / scale;
+        _backdropCanvasHeightDip = canvas.Height / scale;
+        if (Math.Abs(CapsuleBlurImage.Width - _backdropCanvasWidthDip) > 0.01)
+            CapsuleBlurImage.Width = _backdropCanvasWidthDip;
+        if (Math.Abs(CapsuleBlurImage.Height - _backdropCanvasHeightDip) > 0.01)
+            CapsuleBlurImage.Height = _backdropCanvasHeightDip;
+        BackdropCanvasTransform.X = (canvas.Left - window.Left) / scale;
+        BackdropCanvasTransform.Y = (canvas.Top - window.Top) / scale;
+
+        EvaluateBackdropVisualState();
+        CapsuleBlurImage.Opacity = Math.Clamp(_backdropVisualOpacity, 0, 1);
+        UpdateBackdropClipGeometry(window, target, scale);
+    }
+
+    private void EnsureBackdropClip()
+    {
+        if (_backdropClipGeometry != null) return;
+        var visual = ElementCompositionPreview.GetElementVisual(CapsuleBlurImage);
+        var compositor = visual.Compositor;
+        _backdropClipGeometry = compositor.CreateRoundedRectangleGeometry();
+        visual.Clip = compositor.CreateGeometricClip(_backdropClipGeometry);
+    }
+
+    private void UpdateBackdropClipGeometry(RectI window, RectI target, double scale)
+    {
+        EnsureBackdropClip();
+        if (_backdropClipGeometry == null) return;
+        double surfaceWidth = AnimatedRoot.Width;
+        double surfaceHeight = AnimatedRoot.Height;
+        if (!double.IsFinite(surfaceWidth) || surfaceWidth <= 1) return;
+        if (!double.IsFinite(surfaceHeight) || surfaceHeight <= 1) return;
+
+        double s = Math.Clamp(_backdropVisualScale, 0.05, 2.0);
+        double capsuleHeight = CapsuleHeight;
+        double radius = Math.Min(_app.State.Settings.CornerRadius, capsuleHeight / 2.0);
+        // AnimatedRoot scales about (width/2, height): the bottom-centre stays
+        // put while the rest of the capsule expands/contracts and slides.
+        double leftLocal = surfaceWidth * 0.5 + s * (_currentCapsuleLeftDip - surfaceWidth * 0.5);
+        double topLocal = surfaceHeight - s * capsuleHeight;
+        double left = (window.Left - target.Left) / scale + leftLocal;
+        double top = (window.Top - target.Top) / scale + topLocal;
+        double width = Math.Max(0.0, _currentCapsuleWidthDip * s);
+        double height = Math.Max(0.0, capsuleHeight * s);
+        _backdropClipGeometry.Offset = new Vector2((float)left, (float)top);
+        _backdropClipGeometry.Size = new Vector2((float)width, (float)height);
+        float corner = (float)Math.Max(0.0, radius * s);
+        _backdropClipGeometry.CornerRadius = new Vector2(corner, corner);
+    }
+
+    /// <summary>Match the composition pop/sink keyframes so the clip mask stays registered.</summary>
+    private void EvaluateBackdropVisualState()
+    {
+        long elapsed = Math.Max(0, Environment.TickCount64 - _backdropVisualStartTick);
+        if (_backdropVisualAnimation == BackdropVisualAnimation.PopIn)
+        {
+            const double overshoot = 1.035;
+            double p = Math.Clamp(elapsed / (double)SummonMotionDurationMs, 0.0, 1.0);
+            double s;
+            if (p < SummonScaleOvershootFraction)
+            {
+                s = 0.76 + (overshoot - 0.76) * CubicBezierEase(0.16, 0.84, 0.3, 1.0,
+                    p / SummonScaleOvershootFraction);
+            }
+            else
+            {
+                s = overshoot + (1.0 - overshoot) * CubicBezierEase(0.2, 0.7, 0.25, 1.0,
+                    (p - SummonScaleOvershootFraction) / (1.0 - SummonScaleOvershootFraction));
+            }
+            double op = Math.Clamp(elapsed / (double)SummonOpacityDurationMs, 0.0, 1.0);
+            if (op < SummonOpacityPeakFraction)
+                op = CubicBezierEase(0.16, 0.84, 0.3, 1.0, op / SummonOpacityPeakFraction);
+            else
+                op = 1.0;
+            _backdropVisualScale = s;
+            _backdropVisualOpacity = op;
+        }
+        else if (_backdropVisualAnimation == BackdropVisualAnimation.Sink)
+        {
+            double p = Math.Clamp(elapsed / 180.0, 0.0, 1.0);
+            _backdropVisualScale = 1.0 + (0.87 - 1.0) * CubicBezierEase(0.55, 0.0, 0.8, 0.35, p);
+            double op = Math.Clamp(elapsed / 170.0, 0.0, 1.0);
+            _backdropVisualOpacity = 1.0 - CubicBezierEase(0.55, 0.0, 0.8, 0.35, op);
+        }
+        else
+        {
+            _backdropVisualScale = 1.0;
+            _backdropVisualOpacity = 1.0;
+        }
+    }
+
+    private static double CubicBezierEase(double x1, double y1, double x2, double y2, double x)
+    {
+        x = Math.Clamp(x, 0.0, 1.0);
+        if (x <= 0.0) return 0.0;
+        if (x >= 1.0) return 1.0;
+        double lo = 0.0, hi = 1.0;
+        for (int i = 0; i < 24; ++i)
+        {
+            double t = (lo + hi) * 0.5;
+            double u = 1.0 - t;
+            double bx = 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t;
+            if (bx < x) lo = t; else hi = t;
+        }
+        double tt = (lo + hi) * 0.5;
+        double uu = 1.0 - tt;
+        return 3.0 * uu * uu * tt * y1 + 3.0 * uu * tt * tt * y2 + tt * tt * tt;
     }
 
     /// <summary>Apply live icon-size / spacing / magnification changes without rebuilding bitmaps.</summary>
@@ -746,6 +871,7 @@ public sealed partial class DockWindow : Window
         if (_disposed) return;
         _app.Log("Dock ShowAtBottom");
         _mode = DockMode.AnimatingOut;
+        _backdropForegroundLayer = false;
         StopForegroundWatch();
         CancelPendingSink();
         StopSlideTimer();
@@ -762,6 +888,7 @@ public sealed partial class DockWindow : Window
     private void BeginDesktopEntry(int token)
     {
         if (_disposed || token != _animationToken) return;
+        _backdropForegroundLayer = false;
         StopForegroundWatch();
         ApplyExStyles(false);
         UpdateLayoutFit();
@@ -895,6 +1022,7 @@ public sealed partial class DockWindow : Window
             _slideTimer?.Stop();
             _ = NativeMethods.SetWindowPos(_hwnd, _slideZ, _slideTo.Left, _slideTo.Top, _slideTo.Width, _slideTo.Height,
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+            UpdateBackdropGeometry();
             done?.Invoke();
             return;
         }
@@ -903,6 +1031,7 @@ public sealed partial class DockWindow : Window
         var r = LerpRect(_slideFrom, _slideTo, eased);
         _ = NativeMethods.SetWindowPos(_hwnd, _slideZ, r.Left, r.Top, r.Width, r.Height,
             NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+        UpdateBackdropGeometry();
     }
 
     private void StopSlideTimer()
@@ -913,7 +1042,10 @@ public sealed partial class DockWindow : Window
 
     private void PlayPopInVisual()
     {
-        HideBackdropBlurLayer();
+        _backdropVisualAnimation = BackdropVisualAnimation.PopIn;
+        _backdropVisualStartTick = Environment.TickCount64;
+        UpdateBackdropGeometry();
+        RefreshBackdropBlur();
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
         var compositor = visual.Compositor;
         visual.CenterPoint = new Vector3((float)(AnimatedRoot.Width * 0.5), (float)AnimatedRoot.Height, 0f);
@@ -942,7 +1074,10 @@ public sealed partial class DockWindow : Window
     /// <summary>The original focus-loss retract: shrink, fade and drop away.</summary>
     private void PlaySinkVisual()
     {
-        HideBackdropBlurLayer();
+        _backdropVisualAnimation = BackdropVisualAnimation.Sink;
+        _backdropVisualStartTick = Environment.TickCount64;
+        UpdateBackdropGeometry();
+        RefreshBackdropBlur();
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
         var compositor = visual.Compositor;
         visual.CenterPoint = new Vector3((float)(AnimatedRoot.Width * 0.5), (float)AnimatedRoot.Height, 0f);
@@ -967,6 +1102,9 @@ public sealed partial class DockWindow : Window
 
     private void ResetVisualState()
     {
+        _backdropVisualAnimation = BackdropVisualAnimation.None;
+        _backdropVisualScale = 1.0;
+        _backdropVisualOpacity = 1.0;
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
         visual.StopAnimation("Scale");
         visual.StopAnimation("Opacity");
@@ -1160,7 +1298,17 @@ public sealed partial class DockWindow : Window
         }
     }
 
-    public void SummonDock()
+    public void SummonDock() => SummonDockCore(fromStartup: false);
+
+    /// <summary>
+    /// Startup must paint its first frame before the foreground screen-capture
+    /// exclusion is touched. The launch animation therefore uses the safe
+    /// desktop-layer source, then upgrades to foreground capture only if the
+    /// window really became foreground once it is visible.
+    /// </summary>
+    public void SummonFromStartup() => SummonDockCore(fromStartup: true);
+
+    private void SummonDockCore(bool fromStartup)
     {
         if (_disposed) return;
         EnsureForegroundWatch();
@@ -1168,6 +1316,11 @@ public sealed partial class DockWindow : Window
         if (_mode == DockMode.Foreground)
         {
             ForceForegroundWindow();
+            if (!_backdropForegroundLayer && NativeMethods.GetForegroundWindow() == _hwnd)
+            {
+                _backdropForegroundLayer = true;
+                RefreshBackdropBlur();
+            }
             return;
         }
         CancelPendingSink();
@@ -1181,14 +1334,30 @@ public sealed partial class DockWindow : Window
         var target = ComputeTargetRect(out var monitor);
 
         _mode = DockMode.AnimatingIn;
+        // Start from the always-safe desktop source. Once the window is visible
+        // and actually owns the foreground queue (not merely topmost), switch
+        // the backdrop source to the composited foreground screen.
+        _backdropForegroundLayer = false;
         ApplyExStyles(true);
         BeginSummonMotion(monitor, target, NativeMethods.HWND_TOPMOST, () =>
         {
             if (token != _animationToken) return;
             _mode = DockMode.Foreground;
+            bool active = NativeMethods.GetForegroundWindow() == _hwnd;
+            if (active != _backdropForegroundLayer)
+            {
+                _backdropForegroundLayer = active;
+                RefreshBackdropBlur();
+            }
             _app.Log("Dock summoned rect=" + target);
         });
         ForceForegroundWindow();
+        if (!fromStartup && NativeMethods.GetForegroundWindow() == _hwnd &&
+            !_backdropForegroundLayer)
+        {
+            _backdropForegroundLayer = true;
+            RefreshBackdropBlur();
+        }
         _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (!_disposed && (_mode == DockMode.Foreground || _mode == DockMode.AnimatingIn))
@@ -1233,7 +1402,7 @@ public sealed partial class DockWindow : Window
 
     private void CompleteSink()
     {
-        HideBackdropBlurLayer();
+        _backdropForegroundLayer = false;
         StopSlideTimer();
         ResetVisualState();
         _mode = DockMode.Bottom;
@@ -1244,6 +1413,8 @@ public sealed partial class DockWindow : Window
         _ = NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_BOTTOM, rect.Left, rect.Top, rect.Width, rect.Height,
             NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER | NativeMethods.SWP_SHOWWINDOW);
         ApplyHoverLayout();
+        UpdateBackdropGeometry();
+        RefreshBackdropBlur();
         NativeMethods.DisableWindowFrameShadow(_hwnd);
         _app.Log("Dock sunk rect=" + rect);
     }
@@ -1954,7 +2125,7 @@ public sealed partial class DockWindow : Window
         settings.Click += (_, _) => _app.ShowSettings();
         menu.Items.Add(settings);
         _iconMenuOpen = true;
-        HideBackdropBlurLayer();
+        PauseBackdropBlurCapture();
         _foregroundLostSince = 0;
         menu.Closed += (_, _) =>
         {
