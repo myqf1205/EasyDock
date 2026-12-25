@@ -94,10 +94,9 @@ public sealed partial class DockWindow : Window
     private readonly List<ClickEffect> _clickEffects = new();
     private readonly List<double> _currentCentersWindowLocal = new();
 
-    private DispatcherQueueTimer? _springTimer;
-    private DispatcherQueueTimer? _backdropBlurTimer;
+    private bool _springAnimating;
+    private bool _slideRunning;
     private long _lastSpringTicks;
-    private DispatcherQueueTimer? _slideTimer;
     private DispatcherQueueTimer? _pendingSinkTimer;
     private DispatcherQueueTimer? _foregroundWatchTimer;
     private long _foregroundLostSince;
@@ -204,6 +203,7 @@ public sealed partial class DockWindow : Window
         Activated += DockWindow_Activated;
         Closed += DockWindow_Closed;
         RootGrid.ActualThemeChanged += (_, _) => UpdateThemePalette();
+        UiFrameClock.Tick += OnUiFrameTick;
 
         UpdateLayoutFit();
         UpdateCornerRadius();
@@ -429,12 +429,11 @@ public sealed partial class DockWindow : Window
         bool blurEnabled = BlurModes.IsEnabled(_app.State.Settings.BlurMode);
         if (blurEnabled)
         {
-            EnsureBackdropBlurTimer();
+            EnsureBackdropBlurWorker();
             RefreshBackdropBlur();
         }
         else
         {
-            _backdropBlurTimer?.Stop();
             StopBackdropBlurWorker();
             CapsuleBlurImage.Visibility = Visibility.Collapsed;
             CapsuleBlurImage.Source = null;
@@ -452,16 +451,8 @@ public sealed partial class DockWindow : Window
         DiscardPendingBlurFrame();
     }
 
-    private void EnsureBackdropBlurTimer()
+    private void EnsureBackdropBlurWorker()
     {
-        if (_backdropBlurTimer == null)
-        {
-            _backdropBlurTimer = DispatcherQueue.CreateTimer();
-            _backdropBlurTimer.Interval = TimeSpan.FromMilliseconds(BlurFrameIntervalMs);
-            _backdropBlurTimer.IsRepeating = true;
-            _backdropBlurTimer.Tick += BackdropBlurTimer_Tick;
-        }
-        if (!_backdropBlurTimer.IsRunning) _backdropBlurTimer.Start();
         if (_backdropBlurWorker is not { IsCompleted: false }) StartBackdropBlurWorker();
     }
 
@@ -617,7 +608,6 @@ public sealed partial class DockWindow : Window
     private void OnBackdropBlurFailed(Exception ex)
     {
         if (_disposed) return;
-        _backdropBlurTimer?.Stop();
         StopBackdropBlurWorker();
         CapsuleBlurImage.Source = null;
         CapsuleBlurImage.Visibility = Visibility.Collapsed;
@@ -637,22 +627,6 @@ public sealed partial class DockWindow : Window
         if (_disposed || _backdropBlurErrorLogged) return;
         _backdropBlurErrorLogged = true;
         _app.Log("Live backdrop capture busy; retrying: " + ex.Message);
-    }
-
-    private void BackdropBlurTimer_Tick(DispatcherQueueTimer sender, object args)
-    {
-        if (_disposed)
-        {
-            sender.Stop();
-            return;
-        }
-        var s = _app.State.Settings;
-        if (!BlurModes.IsEnabled(s.BlurMode))
-        {
-            sender.Stop();
-            return;
-        }
-        RefreshBackdropBlur();
     }
 
     private void RefreshBackdropBlur()
@@ -757,7 +731,8 @@ public sealed partial class DockWindow : Window
     /// <summary>Match the composition pop/sink keyframes so the clip mask stays registered.</summary>
     private void EvaluateBackdropVisualState()
     {
-        long elapsed = Math.Max(0, Environment.TickCount64 - _backdropVisualStartTick);
+        double elapsed = Math.Max(0.0,
+            (Stopwatch.GetTimestamp() - _backdropVisualStartTick) * 1000.0 / Stopwatch.Frequency);
         if (_backdropVisualAnimation == BackdropVisualAnimation.PopIn)
         {
             const double overshoot = 1.035;
@@ -835,7 +810,7 @@ public sealed partial class DockWindow : Window
             Canvas.SetTop(view.Root, Baseline - IconBase);
         }
         ApplyHoverLayout();
-        if (_pointerInside || _dragActive) EnsureSpringTimer();
+        if (_pointerInside || _dragActive) EnsureSpringAnimation();
     }
 
     private RectI ComputeTargetRect(out MonitorInfo monitor)
@@ -870,6 +845,9 @@ public sealed partial class DockWindow : Window
         uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
         if (_mode == DockMode.Bottom) flags |= NativeMethods.SWP_SHOWWINDOW;
         _ = NativeMethods.SetWindowPos(_hwnd, z, rect.Left, rect.Top, rect.Width, rect.Height, flags);
+        // The fixed-rate capture timer no longer polls geometry, so refresh the
+        // screen-anchored canvas explicitly after any layout / monitor move.
+        RefreshBackdropBlur();
     }
 
     public void ShowAtBottom()
@@ -880,7 +858,7 @@ public sealed partial class DockWindow : Window
         _backdropForegroundLayer = false;
         StopForegroundWatch();
         CancelPendingSink();
-        StopSlideTimer();
+        StopSlideAnimation();
         ++_animationToken;
         int token = _animationToken;
         ResetVisualState();
@@ -998,34 +976,29 @@ public sealed partial class DockWindow : Window
 
     private void StartSlide(RectI from, RectI to, int durationMs, Func<double, double> ease, IntPtr z, Action done)
     {
-        StopSlideTimer();
+        StopSlideAnimation();
         _slideFrom = from;
         _slideTo = to;
         _slideZ = z;
-        _slideStartTick = Environment.TickCount64;
+        _slideStartTick = Stopwatch.GetTimestamp();
         _slideDurationMs = Math.Max(1, durationMs);
         _slideEase = ease;
         _slideDone = done;
-        if (_slideTimer == null)
-        {
-            _slideTimer = DispatcherQueue.CreateTimer();
-            _slideTimer.Interval = TimeSpan.FromMilliseconds(12);
-            _slideTimer.IsRepeating = true;
-            _slideTimer.Tick += SlideTimer_Tick;
-        }
+        _slideRunning = true;
         _ = NativeMethods.SetWindowPos(_hwnd, z, from.Left, from.Top, from.Width, from.Height,
             NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
-        _slideTimer.Start();
     }
 
-    private void SlideTimer_Tick(DispatcherQueueTimer sender, object args)
+    private void AdvanceSlideFrame(long now)
     {
-        double t = (Environment.TickCount64 - _slideStartTick) / (double)_slideDurationMs;
+        if (!_slideRunning) return;
+        double elapsedMs = (now - _slideStartTick) * 1000.0 / Stopwatch.Frequency;
+        double t = elapsedMs / _slideDurationMs;
         if (t >= 1.0)
         {
+            _slideRunning = false;
             var done = _slideDone;
             _slideDone = null;
-            _slideTimer?.Stop();
             _ = NativeMethods.SetWindowPos(_hwnd, _slideZ, _slideTo.Left, _slideTo.Top, _slideTo.Width, _slideTo.Height,
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
             UpdateBackdropGeometry();
@@ -1040,16 +1013,16 @@ public sealed partial class DockWindow : Window
         UpdateBackdropGeometry();
     }
 
-    private void StopSlideTimer()
+    private void StopSlideAnimation()
     {
-        _slideTimer?.Stop();
+        _slideRunning = false;
         _slideDone = null;
     }
 
     private void PlayPopInVisual()
     {
         _backdropVisualAnimation = BackdropVisualAnimation.PopIn;
-        _backdropVisualStartTick = Environment.TickCount64;
+        _backdropVisualStartTick = Stopwatch.GetTimestamp();
         UpdateBackdropGeometry();
         RefreshBackdropBlur();
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
@@ -1081,7 +1054,7 @@ public sealed partial class DockWindow : Window
     private void PlaySinkVisual()
     {
         _backdropVisualAnimation = BackdropVisualAnimation.Sink;
-        _backdropVisualStartTick = Environment.TickCount64;
+        _backdropVisualStartTick = Stopwatch.GetTimestamp();
         UpdateBackdropGeometry();
         RefreshBackdropBlur();
         var visual = ElementCompositionPreview.GetElementVisual(AnimatedRoot);
@@ -1330,7 +1303,7 @@ public sealed partial class DockWindow : Window
             return;
         }
         CancelPendingSink();
-        StopSlideTimer();
+        StopSlideAnimation();
         ++_animationToken;
         int token = _animationToken;
 
@@ -1383,10 +1356,10 @@ public sealed partial class DockWindow : Window
         _dragActive = false;
         _dragOffsetX = 0;
         UpdateSlotIndicator();
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
         ++_animationToken;
         int token = _animationToken;
-        StopSlideTimer();
+        StopSlideAnimation();
         if (!animate)
         {
             CompleteSink();
@@ -1409,7 +1382,7 @@ public sealed partial class DockWindow : Window
     private void CompleteSink()
     {
         _backdropForegroundLayer = false;
-        StopSlideTimer();
+        StopSlideAnimation();
         ResetVisualState();
         _mode = DockMode.Bottom;
         StopForegroundWatch();
@@ -1454,11 +1427,11 @@ public sealed partial class DockWindow : Window
 
     private void StopTimers()
     {
+        UiFrameClock.Tick -= OnUiFrameTick;
         CancelPendingSink();
-        StopSlideTimer();
-        _springTimer?.Stop();
+        StopSlideAnimation();
+        _springAnimating = false;
         StopForegroundWatch();
-        _backdropBlurTimer?.Stop();
         Volatile.Write(ref _backdropBlurRequest, null);
         var blurCts = _backdropBlurCts;
         _backdropBlurCts = null;
@@ -1616,23 +1589,22 @@ public sealed partial class DockWindow : Window
         }
         ApplyAllIconTransforms();
         ApplyHoverLayout();
-        if (animate) EnsureSpringTimer();
+        if (animate) EnsureSpringAnimation();
     }
 
-    private void EnsureSpringTimer()
+    private void EnsureSpringAnimation()
     {
-        if (_springTimer == null)
-        {
-            _springTimer = DispatcherQueue.CreateTimer();
-            _springTimer.Interval = TimeSpan.FromMilliseconds(8);
-            _springTimer.IsRepeating = true;
-            _springTimer.Tick += SpringTimer_Tick;
-        }
-        if (!_springTimer.IsRunning)
-        {
-            _lastSpringTicks = Stopwatch.GetTimestamp();
-            _springTimer.Start();
-        }
+        if (_springAnimating) return;
+        _springAnimating = true;
+        _lastSpringTicks = Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>One composition-clock step: advance every live UI animation without a fixed timer cap.</summary>
+    private void OnUiFrameTick(long now)
+    {
+        if (_disposed) return;
+        if (_slideRunning) AdvanceSlideFrame(now);
+        if (_springAnimating) StepSpringFrame(now);
     }
 
     private static bool StepSpring(SpringState spring, double target, double dt, double stiffness, double damping)
@@ -1708,12 +1680,12 @@ public sealed partial class DockWindow : Window
             DurationMs = duration,
             Amplitude = amplitude,
         });
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
     }
 
-    private void SpringTimer_Tick(DispatcherQueueTimer sender, object args)
+    private void StepSpringFrame(long now)
     {
-        long now = Stopwatch.GetTimestamp();
+        if (!_springAnimating) return;
         double dt = (now - _lastSpringTicks) / (double)Stopwatch.Frequency;
         _lastSpringTicks = now;
         dt = Math.Clamp(dt, 0.001, 0.05);
@@ -1742,7 +1714,7 @@ public sealed partial class DockWindow : Window
         }
         ApplyAllIconTransforms();
         ApplyHoverLayout();
-        if (!moving && _clickEffects.Count == 0) sender.Stop();
+        if (!moving && _clickEffects.Count == 0) _springAnimating = false;
     }
 
     private void ApplyAllIconTransforms()
@@ -1895,7 +1867,7 @@ public sealed partial class DockWindow : Window
             _pointerInside = false;
             _pressedIndex = -1;
         }
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
     }
 
     public void TestLaunch(int index) => LaunchItem(index);
@@ -1961,7 +1933,7 @@ public sealed partial class DockWindow : Window
                         CancelClickEffect(_iconViews[_dragDownIndex].Path); // dragging cancels click feedback
                     }
                     UpdateSlotIndicator();
-                    EnsureSpringTimer();
+                    EnsureSpringAnimation();
                 }
             }
             if (_dragActive)
@@ -1985,7 +1957,7 @@ public sealed partial class DockWindow : Window
         bool changed = inside != _pointerInside || Math.Abs(pos.X - _pointerX) > 0.05;
         _pointerInside = inside;
         _pointerX = pos.X;
-        if (changed) EnsureSpringTimer();
+        if (changed) EnsureSpringAnimation();
     }
 
     private void RootGrid_PointerExited(object sender, PointerRoutedEventArgs e)
@@ -1993,7 +1965,7 @@ public sealed partial class DockWindow : Window
         if (_dragEligible || _dragActive) return;
         if (!_pointerInside) return;
         _pointerInside = false;
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
     }
 
     private void RootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -2016,7 +1988,7 @@ public sealed partial class DockWindow : Window
             _pointerX = pos.X;
             StartClickEffect(index);
             _ = RootGrid.CapturePointer(e.Pointer);
-            EnsureSpringTimer();
+            EnsureSpringAnimation();
             UpdateSlotIndicator();
             e.Handled = true;
         }
@@ -2081,7 +2053,7 @@ public sealed partial class DockWindow : Window
                 CancelClickEffect(_iconViews[from].Path);
             }
         }
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
         e.Handled = true;
     }
 
@@ -2096,7 +2068,7 @@ public sealed partial class DockWindow : Window
         _pressedIndex = -1;
         UpdateSlotIndicator();
         ApplyAllIconTransforms();
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
     }
 
     private void UpdateSlotIndicator()
@@ -2181,7 +2153,7 @@ public sealed partial class DockWindow : Window
         _dragActive = false;
         UpdateSlotIndicator();
         SetExternalDragFeedback(true);
-        EnsureSpringTimer();
+        EnsureSpringAnimation();
     }
 
     private void RootGrid_DragOver(object sender, DragEventArgs e)

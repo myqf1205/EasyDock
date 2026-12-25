@@ -45,6 +45,7 @@ public partial class App : Application
         Trace("App ctor enter");
         InitializeComponent();
         Trace("App ctor after InitializeComponent");
+        UiFrameClock.EnsureRunning();
         UnhandledException += (_, e) => Log("UNHANDLED: " + e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             Log("APPDOMAIN UNHANDLED: " + e.ExceptionObject);
