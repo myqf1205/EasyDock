@@ -2035,6 +2035,14 @@ public sealed partial class DockWindow : Window
 
     public void TestStartClick(int index) => StartClickEffect(index);
 
+    /// <summary>Developer/test hook: exercise the real click-to-launch path inside the composition callback.</summary>
+    public void TestStartClickLaunch(int index)
+    {
+        StartClickEffect(index);
+        if (index < 0 || index >= _iconViews.Count) return;
+        FindClickEffect(_iconViews[index].Path)?.LaunchPending = true;
+    }
+
     public string GetClickDebug()
     {
         string effects = string.Join("; ", _clickEffects.Select(e =>

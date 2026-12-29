@@ -774,22 +774,28 @@ public partial class App : Application
 
     public void OpenConfigFolder()
     {
-        try
+        // The settings button raises this from a XAML event. Shell calls also
+        // need the same worker hand-off as app launches so Explorer can never
+        // re-enter WinUI while the button handler is still on the stack.
+        _ = Task.Run(() =>
         {
-            Config.EnsureDirectory();
-            var psi = new ProcessStartInfo
+            try
             {
-                FileName = "explorer.exe",
-                Arguments = "\"" + Config.ConfigDir + "\"",
-                UseShellExecute = true,
-            };
-            Process.Start(psi);
-            Log("Opened config folder: " + Config.ConfigDir);
-        }
-        catch (Exception ex)
-        {
-            Log("Open config folder failed: " + ex.Message);
-        }
+                Config.EnsureDirectory();
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = "\"" + Config.ConfigDir + "\"",
+                    UseShellExecute = true,
+                };
+                using Process? process = Process.Start(psi);
+                Log("Opened config folder: " + Config.ConfigDir);
+            }
+            catch (Exception ex)
+            {
+                Log("Open config folder failed: " + ex.Message);
+            }
+        });
     }
 
     // ---------------------------------------------------------------------
@@ -847,6 +853,25 @@ public partial class App : Application
 
     public void LaunchPath(string path)
     {
+        // NEVER call ShellExecute from a XAML callback. App launches finish
+        // inside StepSpringFrame (a CompositionTarget.Rendering handler), and
+        // ShellExecuteExW can pump window messages while it resolves a .lnk or
+        // starts an app. Re-entering WinUI during its rendering callback made
+        // Microsoft.UI.Xaml fail-fast with E_UNEXPECTED (0x8000FFFF). Hand the
+        // full shell launch to a worker so the UI thread never waits for,
+        // pumps messages for, or re-enters XAML around ShellExecute.
+        try
+        {
+            _ = Task.Run(() => LaunchPathCore(path));
+        }
+        catch (Exception ex)
+        {
+            Log("Launch scheduling failed: " + path + " :: " + ex.Message);
+        }
+    }
+
+    private void LaunchPathCore(string path)
+    {
         try
         {
             if (!File.Exists(path) && !Directory.Exists(path))
@@ -859,7 +884,7 @@ public partial class App : Application
                 FileName = path,
                 UseShellExecute = true,
             };
-            Process.Start(psi);
+            using Process? process = Process.Start(psi);
             Log("Launched: " + path);
         }
         catch (Exception ex)
@@ -949,6 +974,9 @@ public partial class App : Application
             case 21:
                 _ = TrySetStartWithWindows(!State.Settings.StartWithWindows, out string startupMessage);
                 Log("CONFIG startup result=" + startupMessage);
+                break;
+            case 22:
+                Dock?.TestStartClickLaunch((int)(lParam & 0xFFFF));
                 break;
         }
     }
