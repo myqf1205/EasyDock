@@ -105,6 +105,38 @@ public sealed class IconService
         }
     }
 
+    /// <summary>Drop both cached resolutions so the next rebuild re-reads the current shell icon.</summary>
+    public void Invalidate(string path)
+    {
+        try
+        {
+            bool isDirectory = Directory.Exists(path);
+            DateTime stamp;
+            long length = 0;
+            if (isDirectory)
+            {
+                stamp = Directory.GetLastWriteTimeUtc(path);
+            }
+            else if (File.Exists(path))
+            {
+                var info = new FileInfo(path);
+                stamp = info.LastWriteTimeUtc;
+                length = info.Length;
+            }
+            else
+            {
+                return;
+            }
+
+            string keySource = path.ToLowerInvariant() + "|" + stamp.Ticks + "|" + length + "|" + (isDirectory ? "D" : "F");
+            string key = Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(keySource)))[..24];
+            string highResKey = Convert.ToHexString(SHA256.HashData(Encoding.Unicode.GetBytes(CacheFormat + "|" + keySource)))[..24];
+            TryDeleteLegacy(Path.Combine(_cacheDir, key + ".png"));
+            TryDeleteLegacy(Path.Combine(_cacheDir, "v2-" + highResKey + ".png"));
+        }
+        catch { }
+    }
+
     private static void TryDeleteLegacy(string path)
     {
         try { if (File.Exists(path)) File.Delete(path); } catch { }

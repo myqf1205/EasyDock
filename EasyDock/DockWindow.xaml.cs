@@ -28,6 +28,8 @@ public sealed partial class DockWindow : Window
     private const double ClickDownFraction = 0.28;
     private const double ClickHoldEndFraction = 0.40;
     private const double ClickDimPerDip = 0.06;
+    private const double ContextMenuIconScale = 0.92;
+    private const double ContextMenuIconOpacity = 0.72;
     // Upper bound for sum_k exp(-0.5*(k/0.93)^2), times spring overshoot and
     // rounding margin (~11%), used to reserve enough transparent window width for
     // the hover magnifier on both sides.
@@ -99,6 +101,7 @@ public sealed partial class DockWindow : Window
     private long _lastSpringTicks;
     private DispatcherQueueTimer? _pendingSinkTimer;
     private DispatcherQueueTimer? _foregroundWatchTimer;
+    private MenuFlyout? _activeContextMenu;
     private long _foregroundLostSince;
     private bool _iconMenuOpen;
     private double _layoutFit = 1.0;
@@ -119,6 +122,7 @@ public sealed partial class DockWindow : Window
     private bool _pointerInside;
     private double _pointerX;
     private int _pressedIndex = -1;
+    private int _contextMenuIconIndex = -1;
 
     private bool _dragEligible;
     private bool _dragActive;
@@ -1677,6 +1681,7 @@ public sealed partial class DockWindow : Window
 
     private void RebuildIcons(bool animate, Dictionary<string, double>? oldCenters)
     {
+        _contextMenuIconIndex = -1;
         foreach (var view in _iconViews) IconsCanvas.Children.Remove(view.Root);
         _iconViews.Clear();
         _scaleSprings.Clear();
@@ -1799,13 +1804,17 @@ public sealed partial class DockWindow : Window
     {
         if (index < 0 || index >= _iconViews.Count) return 1.0;
         if (_dragActive) return index == _dragFromIndex ? 1.12 : 1.0;
-        if (!_pointerInside) return 1.0;
-        double center = _hoverReserveDip + Pad + (index + 0.5) * Slot;
-        double sigma = Slot * 0.93;
-        double dx = (_pointerX - center) / sigma;
-        double weight = Math.Exp(-0.5 * dx * dx);
-        double target = 1.0 + (MaxIconScale - 1.0) * weight;
+        double target = 1.0;
+        if (_pointerInside)
+        {
+            double center = _hoverReserveDip + Pad + (index + 0.5) * Slot;
+            double sigma = Slot * 0.93;
+            double dx = (_pointerX - center) / sigma;
+            double weight = Math.Exp(-0.5 * dx * dx);
+            target += (MaxIconScale - 1.0) * weight;
+        }
         if (index == _pressedIndex) target *= 0.92;
+        if (index == _contextMenuIconIndex) target *= ContextMenuIconScale;
         return target;
     }
 
@@ -1905,6 +1914,7 @@ public sealed partial class DockWindow : Window
                 double dim = Math.Clamp(effect.Amplitude * ClickDimPerDip, 0, 0.48) * progress;
                 opacity = 1.0 - dim;
             }
+            if (i == _contextMenuIconIndex) opacity *= ContextMenuIconOpacity;
             _iconViews[i].Transform.TranslateY = dip;
             _iconViews[i].Root.Opacity = opacity;
         }
@@ -2282,13 +2292,28 @@ public sealed partial class DockWindow : Window
     /// <summary>iconIndex is the right-clicked icon, or -1 for the Dock background / empty Dock.</summary>
     private void ShowDockContextMenu(int iconIndex, Point position)
     {
+        int highlighted = iconIndex >= 0 && iconIndex < _app.State.Items.Count ? iconIndex : -1;
         var menu = new MenuFlyout();
-        if (iconIndex >= 0 && iconIndex < _app.State.Items.Count)
+        if (highlighted >= 0)
         {
-            int index = iconIndex;
+            int index = highlighted;
             var remove = new MenuFlyoutItem { Text = "从 Dock 移除" };
             remove.Click += (_, _) => RemoveItemAt(index);
             menu.Items.Add(remove);
+
+            if (ShellShortcutService.TryGetBuiltInKind(_app.State.Items[index], out var folder))
+            {
+                if (folder == DockShellFolder.ThisPc)
+                {
+                    menu.Items.Add(BuildThisPcMoreMenu());
+                }
+                else if (folder == DockShellFolder.RecycleBin)
+                {
+                    var empty = new MenuFlyoutItem { Text = "清空回收站" };
+                    empty.Click += (_, _) => _app.EmptyRecycleBin();
+                    menu.Items.Add(empty);
+                }
+            }
         }
 
         menu.Items.Add(BuildAddMenu());
@@ -2297,13 +2322,29 @@ public sealed partial class DockWindow : Window
         settings.Click += (_, _) => _app.ShowSettings();
         menu.Items.Add(settings);
 
+        _activeContextMenu = menu;
         _iconMenuOpen = true;
+        _contextMenuIconIndex = highlighted;
+        if (highlighted >= 0)
+        {
+            // Dim immediately, then let the existing spring clock ease the
+            // icon down to 0.92x for the lifetime of the menu.
+            EnsureSpringAnimation();
+            ApplyAllIconTransforms();
+        }
         PauseBackdropBlurCapture();
         _foregroundLostSince = 0;
         menu.Closed += (_, _) =>
         {
+            if (!ReferenceEquals(_activeContextMenu, menu)) return;
+            _activeContextMenu = null;
             _iconMenuOpen = false;
             _foregroundLostSince = 0;
+            if (_contextMenuIconIndex >= 0)
+            {
+                _contextMenuIconIndex = -1;
+                EnsureSpringAnimation();
+            }
             RefreshBackdropBlur();
         };
         try
@@ -2312,9 +2353,30 @@ public sealed partial class DockWindow : Window
         }
         catch
         {
-            _iconMenuOpen = false;
+            if (ReferenceEquals(_activeContextMenu, menu))
+            {
+                _activeContextMenu = null;
+                _iconMenuOpen = false;
+                if (_contextMenuIconIndex >= 0)
+                {
+                    _contextMenuIconIndex = -1;
+                    EnsureSpringAnimation();
+                }
+            }
             throw;
         }
+    }
+
+    private MenuFlyoutSubItem BuildThisPcMoreMenu()
+    {
+        var more = new MenuFlyoutSubItem { Text = "更多" };
+        var manage = new MenuFlyoutItem { Text = "管理" };
+        manage.Click += (_, _) => _app.OpenComputerManagement();
+        more.Items.Add(manage);
+        var properties = new MenuFlyoutItem { Text = "属性" };
+        properties.Click += (_, _) => _app.OpenThisPcProperties();
+        more.Items.Add(properties);
+        return more;
     }
 
     private MenuFlyoutSubItem BuildAddMenu()

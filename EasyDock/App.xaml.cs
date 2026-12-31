@@ -31,6 +31,7 @@ public partial class App : Application
     private bool _exiting;
     private bool _cleanedUp;
     private bool _newShortcutWizardOpen;
+    private bool _recycleBinEmptyInProgress;
     private bool _displayRefreshQueued;
     private readonly object _logGate = new();
 
@@ -987,6 +988,112 @@ public partial class App : Application
             Log("New shortcut not added; cache file removed: " + createdPath);
             Tray?.ShowBalloon("EasyDock", "未能加入 Dock：已达到 32 项上限。");
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Extra context-menu actions for the built-in shell locations
+    // ---------------------------------------------------------------------
+
+    public void OpenComputerManagement()
+    {
+        string launcher = Path.Combine(Environment.SystemDirectory, "CompMgmtLauncher.exe");
+        StartShellAction(launcher, "Computer Management", "计算机管理");
+    }
+
+    public void OpenThisPcProperties()
+    {
+        // Windows 11's This PC > Properties verb opens Settings' About page.
+        StartShellAction("ms-settings:about", "This PC properties", "系统属性");
+    }
+
+    private void StartShellAction(string fileName, string description, string localizedDescription)
+    {
+        if (_exiting) return;
+        Log("Opening " + description);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                using Process? process = Process.Start(new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    UseShellExecute = true,
+                });
+                Log("Opened " + description);
+            }
+            catch (Exception ex)
+            {
+                Log("Open " + description + " failed: " + ex.Message);
+                _ = _uiQueue.TryEnqueue(() =>
+                    Tray?.ShowBalloon("EasyDock", "无法打开" + localizedDescription + "：" + ex.Message));
+            }
+        });
+    }
+
+    public void EmptyRecycleBin()
+    {
+        if (_exiting || _recycleBinEmptyInProgress) return;
+        _recycleBinEmptyInProgress = true;
+        Log("Empty Recycle Bin requested");
+        _ = Task.Run(() =>
+        {
+            int hr;
+            long itemsBefore = QueryRecycleBinItemCount();
+            long itemsAfter = itemsBefore;
+            try
+            {
+                // Zero flags preserve the native confirmation/progress UI.
+                hr = NativeMethods.SHEmptyRecycleBinW(IntPtr.Zero, null, 0);
+                if (hr == 0) itemsAfter = QueryRecycleBinItemCount();
+            }
+            catch (Exception ex)
+            {
+                hr = Marshal.GetHRForException(ex);
+            }
+            _ = _uiQueue.TryEnqueue(() => FinishEmptyRecycleBin(hr, itemsBefore, itemsAfter));
+        });
+    }
+
+    private static long QueryRecycleBinItemCount()
+    {
+        try
+        {
+            var info = new NativeMethods.SHQUERYRBINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<NativeMethods.SHQUERYRBINFO>(),
+            };
+            return NativeMethods.SHQueryRecycleBinW(null, ref info) == 0 ? info.i64NumItems : -1;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    private void FinishEmptyRecycleBin(int hr, long itemsBefore, long itemsAfter)
+    {
+        _recycleBinEmptyInProgress = false;
+        if (_exiting) return;
+        Log("Empty Recycle Bin result=0x" + hr.ToString("X8") +
+            " items=" + itemsBefore + "->" + itemsAfter);
+        if (hr != 0) return; // the native call failed
+        // SHEmptyRecycleBin returns S_OK even when the user chooses No, so
+        // compare the item count instead of treating every S_OK as emptied.
+        if (itemsBefore > 0 && itemsAfter > 0)
+        {
+            Log("Recycle Bin unchanged; clear was cancelled or items remained");
+            return;
+        }
+        if (itemsAfter < 0) return;
+
+        string lnkPath = Path.Combine(Store.ShortcutsDir,
+            ShellShortcutService.BuiltInFileName(DockShellFolder.RecycleBin));
+        if (!State.Items.Any(p => string.Equals(p, lnkPath, StringComparison.OrdinalIgnoreCase))) return;
+        // The shell icon changes from full to empty. Drop the cached copy and
+        // rebuild so the Dock shows the current state immediately.
+        IconService.Invalidate(lnkPath);
+        Dock?.ReloadFromState();
+        Log("Recycle Bin icon refreshed");
     }
 
     public void HandleTestCommand(int command, long lParam)

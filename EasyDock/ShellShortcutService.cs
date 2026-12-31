@@ -35,6 +35,23 @@ public static class ShellShortcutService
         _ => throw new ArgumentOutOfRangeException(nameof(folder)),
     };
 
+    public static bool TryGetBuiltInKind(string path, out DockShellFolder folder)
+    {
+        string name = Path.GetFileName(path);
+        if (string.Equals(name, BuiltInFileName(DockShellFolder.ThisPc), StringComparison.OrdinalIgnoreCase))
+        {
+            folder = DockShellFolder.ThisPc;
+            return true;
+        }
+        if (string.Equals(name, BuiltInFileName(DockShellFolder.RecycleBin), StringComparison.OrdinalIgnoreCase))
+        {
+            folder = DockShellFolder.RecycleBin;
+            return true;
+        }
+        folder = default;
+        return false;
+    }
+
     /// <summary>
     /// Build a Shell link whose target is a virtual namespace folder. The link
     /// opens the real shell location and carries the system icon, without
