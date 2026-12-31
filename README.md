@@ -28,7 +28,8 @@ EasyDock is a native Windows desktop dock built with C# / .NET 10 and WinUI 3. I
 - 点击图标先下沉变暗，再回升并启动。下沉幅度、时长均可调；幅度为 0 时关闭反馈并立即启动。
 - 拖动 Dock 中的图标进行排序，释放后自动保存。
 - 从资源管理器把 `.exe`、`.lnk` 或文件夹拖入 Dock 即可添加，最多 32 项。
-- 右键 Dock 图标可将其移除，或打开设置窗口。
+- 右键 Dock 图标或 Dock 空白处，打开“添加”子菜单即可加入“此电脑”“回收站”或“新快捷方式”。“此电脑”和“回收站”是可直接打开系统位置的快捷方式；“新快捷方式”调用 Windows 创建快捷方式向导，并直接保存到 EasyDock 的快捷方式缓存，完成后自动加入 Dock。
+- 右键 Dock 图标可将其移除或添加项目；空白处只显示“添加”和设置入口，空 Dock 也能直接添加。
 
 ### 外观
 
@@ -47,6 +48,7 @@ EasyDock is a native Windows desktop dock built with C# / .NET 10 and WinUI 3. I
 
 - 图标从 Windows Shell 的 Jumbo 图像列表获取，并以 256×256 原生 ARGB PNG 缓存，适配高 DPI 和悬停放大尺寸。Jumbo 获取失败时会逐级回退到系统图像列表或大图标接口。
 - 添加 `.lnk` 时，完整快捷方式会复制到 EasyDock 的托管目录；删除原始桌面快捷方式后，Dock 项仍可正常启动。
+- “此电脑”和“回收站”以 Shell 命名空间链接的形式保存在托管目录，图标和打开行为均由 Windows 提供，不依赖桌面快捷方式；“新快捷方式”由系统向导直接在托管目录中生成。
 - 缓存缺失或源快捷方式发生变化时会重新提取图标；低分辨率回退结果不会写入高分辨率缓存。
 
 ### 配置与数据
@@ -114,7 +116,7 @@ EasyDock is a native Windows desktop dock built with C# / .NET 10 and WinUI 3. I
 - **点击**：图标先下沉变暗，再回升并启动项目。
 - **排序**：拖动 Dock 图标即可重排。
 - **添加**：从资源管理器拖入 `.exe`、`.lnk` 或文件夹。
-- **右键图标**：可从 Dock 移除，或打开 EasyDock 设置。
+- **右键菜单**：右键图标可移除、添加或打开 EasyDock 设置；右键 Dock 空白处也可打开“添加 → 此电脑／回收站／新快捷方式”。
 
 ### 设置
 

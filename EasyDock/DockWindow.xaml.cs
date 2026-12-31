@@ -2164,9 +2164,25 @@ public sealed partial class DockWindow : Window
         else if (point.Properties.IsRightButtonPressed)
         {
             int index = HitIndex(pos);
-            if (index >= 0) ShowIconMenu(index, pos);
+            if (index >= 0)
+            {
+                ShowIconMenu(index, pos);
+            }
+            else if (IsOnCapsule(pos))
+            {
+                // Right-clicking the Dock itself (not an icon) offers Add and
+                // Settings, so an empty Dock can be populated entirely in-app.
+                ShowDockContextMenu(-1, pos);
+            }
             e.Handled = true;
         }
+    }
+
+    private bool IsOnCapsule(Point position)
+    {
+        return position.Y >= Headroom && position.Y <= Headroom + CapsuleHeight &&
+               position.X >= _currentCapsuleLeftDip - 1 &&
+               position.X <= _currentCapsuleLeftDip + _currentCapsuleWidthDip + 1;
     }
 
     private void RootGrid_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -2261,16 +2277,26 @@ public sealed partial class DockWindow : Window
         DropSlotIndicator.Visibility = Visibility.Visible;
     }
 
-    private void ShowIconMenu(int index, Point position)
+    private void ShowIconMenu(int index, Point position) => ShowDockContextMenu(index, position);
+
+    /// <summary>iconIndex is the right-clicked icon, or -1 for the Dock background / empty Dock.</summary>
+    private void ShowDockContextMenu(int iconIndex, Point position)
     {
         var menu = new MenuFlyout();
-        var remove = new MenuFlyoutItem { Text = "从 Dock 移除" };
-        remove.Click += (_, _) => RemoveItemAt(index);
-        menu.Items.Add(remove);
+        if (iconIndex >= 0 && iconIndex < _app.State.Items.Count)
+        {
+            int index = iconIndex;
+            var remove = new MenuFlyoutItem { Text = "从 Dock 移除" };
+            remove.Click += (_, _) => RemoveItemAt(index);
+            menu.Items.Add(remove);
+        }
+
+        menu.Items.Add(BuildAddMenu());
         menu.Items.Add(new MenuFlyoutSeparator());
         var settings = new MenuFlyoutItem { Text = "EasyDock 设置…" };
         settings.Click += (_, _) => _app.ShowSettings();
         menu.Items.Add(settings);
+
         _iconMenuOpen = true;
         PauseBackdropBlurCapture();
         _foregroundLostSince = 0;
@@ -2289,6 +2315,34 @@ public sealed partial class DockWindow : Window
             _iconMenuOpen = false;
             throw;
         }
+    }
+
+    private MenuFlyoutSubItem BuildAddMenu()
+    {
+        var add = new MenuFlyoutSubItem { Text = "添加" };
+
+        var thisPc = new MenuFlyoutItem { Text = "此电脑" };
+        thisPc.Click += (_, _) => _app.AddBuiltInDockItem(DockShellFolder.ThisPc);
+        add.Items.Add(thisPc);
+
+        var recycleBin = new MenuFlyoutItem { Text = "回收站" };
+        recycleBin.Click += (_, _) => _app.AddBuiltInDockItem(DockShellFolder.RecycleBin);
+        add.Items.Add(recycleBin);
+
+        add.Items.Add(new MenuFlyoutSeparator());
+
+        var newShortcut = new MenuFlyoutItem { Text = "新快捷方式" };
+        newShortcut.Click += (_, _) => _app.BeginNewShortcutFromShell();
+        add.Items.Add(newShortcut);
+        return add;
+    }
+
+    /// <summary>Developer/test hook: open the same context menu used by right-click.</summary>
+    public void TestShowDockContextMenu(int iconIndex)
+    {
+        double x = Math.Max(12, _currentCapsuleLeftDip + 12);
+        double y = Headroom + Math.Min(CapsuleHeight / 2, 36);
+        ShowDockContextMenu(iconIndex, new Point(x, y));
     }
 
     // ---------------------------------------------------------------------

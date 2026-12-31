@@ -30,6 +30,7 @@ public partial class App : Application
     private bool _savePending;
     private bool _exiting;
     private bool _cleanedUp;
+    private bool _newShortcutWizardOpen;
     private bool _displayRefreshQueued;
     private readonly object _logGate = new();
 
@@ -893,6 +894,101 @@ public partial class App : Application
         }
     }
 
+    // ---------------------------------------------------------------------
+    // Dock "添加" menu: built-in shell locations and Windows New Shortcut
+    // ---------------------------------------------------------------------
+
+    public void AddBuiltInDockItem(DockShellFolder folder)
+    {
+        if (_exiting) return;
+        string label = ShellShortcutService.BuiltInDisplayName(folder);
+        if (State.Items.Count >= 32)
+        {
+            Log("Dock add skipped, limit reached: " + label);
+            Tray?.ShowBalloon("Dock 已满", "最多可以放 32 个图标，请先移除一个再添加。");
+            return;
+        }
+
+        string lnkPath = Path.Combine(Store.ShortcutsDir, ShellShortcutService.BuiltInFileName(folder));
+        if (State.Items.Any(p => string.Equals(p, lnkPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            Log("Dock add skipped, already present: " + label);
+            return;
+        }
+        if (!ShellShortcutService.TryCreateBuiltInShortcut(lnkPath, folder, out string error))
+        {
+            Log("Built-in shortcut creation failed: " + label + " :: " + error);
+            Tray?.ShowBalloon("EasyDock", "无法添加" + label + "：" + error);
+            return;
+        }
+
+        int added = Dock?.AddDroppedPaths(new[] { lnkPath }) ?? 0;
+        Log("Built-in Dock item added: " + label + " path=" + lnkPath + " added=" + added);
+    }
+
+    public void BeginNewShortcutFromShell()
+    {
+        if (_exiting || _newShortcutWizardOpen) return;
+        if (State.Items.Count >= 32)
+        {
+            Log("New shortcut wizard skipped, limit reached");
+            Tray?.ShowBalloon("Dock 已满", "最多可以放 32 个图标，请先移除一个再添加。");
+            return;
+        }
+
+        _newShortcutWizardOpen = true;
+        string shortcutsDir = Store.ShortcutsDir;
+        Log("New shortcut wizard requested");
+        _ = Task.Run(() =>
+        {
+            string? created = null;
+            string? error = null;
+            try
+            {
+                created = ShellShortcutService.CreateNewShortcutInCache(shortcutsDir, out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+            _ = _uiQueue.TryEnqueue(() => FinishNewShortcutWizard(created, error));
+        });
+    }
+
+    private void FinishNewShortcutWizard(string? createdPath, string? error)
+    {
+        _newShortcutWizardOpen = false;
+        if (_exiting) return;
+        if (!string.IsNullOrEmpty(error))
+        {
+            Log("New shortcut wizard failed: " + error);
+            Tray?.ShowBalloon("EasyDock", "新建快捷方式失败：" + error);
+            return;
+        }
+        if (string.IsNullOrEmpty(createdPath))
+        {
+            Log("New shortcut wizard cancelled");
+            return;
+        }
+
+        int added = Dock?.AddDroppedPaths(new[] { createdPath }) ?? 0;
+        Log("New shortcut created: path=" + createdPath + " added=" + added);
+        if (added == 0 && State.Items.Any(p => string.Equals(p, createdPath, StringComparison.OrdinalIgnoreCase)))
+        {
+            // The wizard replaced a shortcut that was already on the Dock.
+            Dock?.ReloadFromState();
+            Tray?.ShowBalloon("EasyDock", "已更新 Dock 中已有的快捷方式。");
+        }
+        else if (added == 0)
+        {
+            // Dock filled up while the wizard was open. Do not leave an
+            // unreferenced file behind in the managed shortcut cache.
+            try { if (File.Exists(createdPath)) File.Delete(createdPath); } catch { }
+            Log("New shortcut not added; cache file removed: " + createdPath);
+            Tray?.ShowBalloon("EasyDock", "未能加入 Dock：已达到 32 项上限。");
+        }
+    }
+
     public void HandleTestCommand(int command, long lParam)
     {
         Log("TestCommand " + command + " lParam=" + lParam);
@@ -977,6 +1073,18 @@ public partial class App : Application
                 break;
             case 22:
                 Dock?.TestStartClickLaunch((int)(lParam & 0xFFFF));
+                break;
+            case 23:
+                AddBuiltInDockItem(DockShellFolder.ThisPc);
+                break;
+            case 24:
+                AddBuiltInDockItem(DockShellFolder.RecycleBin);
+                break;
+            case 25:
+                BeginNewShortcutFromShell();
+                break;
+            case 26:
+                Dock?.TestShowDockContextMenu((int)(lParam & 0xFFFF));
                 break;
         }
     }

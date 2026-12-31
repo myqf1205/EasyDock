@@ -45,7 +45,7 @@
                 <TextBlock Text="拖入 exe / 快捷方式 / 文件夹"
                            Foreground="{ThemeResource EasyDockPrimaryTextBrush}" FontSize="16" FontWeight="SemiBold"
                            HorizontalAlignment="Center" Margin="0,14,0,0" />
-                <TextBlock Text="双击 Ctrl 唤出 · 悬停放大 · 右键移除"
+                <TextBlock Text="双击 Ctrl 唤出 · 悬停放大 · 右键添加"
                            Foreground="{ThemeResource EasyDockMutedTextBrush}" FontSize="12"
                            HorizontalAlignment="Center" />
             </StackPanel>

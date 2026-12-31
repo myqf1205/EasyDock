@@ -35,10 +35,16 @@ public sealed class ShortcutStore
         try
         {
             string full = Path.GetFullPath(path);
-            string root = DirectoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            return full.StartsWith(root, StringComparison.OrdinalIgnoreCase)
-                && Path.GetFileName(full).StartsWith(ManagedPrefix, StringComparison.OrdinalIgnoreCase)
+            // The shortcuts directory is entirely EasyDock-owned. Besides the
+            // deterministic EasyDockShortcut_* copies made from dropped files,
+            // it now also contains .lnk files produced in place by the Windows
+            // Create Shortcut wizard and the built-in namespace links. Treat
+            // every direct child .lnk as managed so those files are not copied
+            // again or left behind as unreferenced cache entries.
+            string? parent = Path.GetDirectoryName(full);
+            return parent != null
+                && string.Equals(parent, DirectoryPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase)
                 && IsShortcutPath(full);
         }
         catch
@@ -98,7 +104,7 @@ public sealed class ShortcutStore
         }
 
         int removed = 0;
-        foreach (string file in Directory.EnumerateFiles(DirectoryPath, ManagedPrefix + "*.lnk"))
+        foreach (string file in Directory.EnumerateFiles(DirectoryPath, "*.lnk"))
         {
             try
             {
