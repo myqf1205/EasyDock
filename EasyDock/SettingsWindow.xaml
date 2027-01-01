@@ -120,6 +120,9 @@
                      ========================================================= -->
                 <ScrollViewer x:Name="BasicScroll" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer.RenderTransform>
+                        <TranslateTransform x:Name="BasicPageOffset" />
+                    </ScrollViewer.RenderTransform>
                     <StackPanel Padding="40,30,40,36" Spacing="28">
                         <StackPanel Spacing="6">
                             <TextBlock Text="基本" Style="{StaticResource SettingsPageTitleStyle}" />
@@ -292,6 +295,9 @@
                 <ScrollViewer x:Name="AppearanceScroll" Visibility="Collapsed"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer.RenderTransform>
+                        <TranslateTransform x:Name="AppearancePageOffset" />
+                    </ScrollViewer.RenderTransform>
                     <StackPanel Padding="40,30,40,36" Spacing="28">
                         <StackPanel Spacing="6">
                             <TextBlock Text="外观" Style="{StaticResource SettingsPageTitleStyle}" />

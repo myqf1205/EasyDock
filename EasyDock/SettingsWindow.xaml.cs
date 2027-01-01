@@ -3,20 +3,37 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.UI.ViewManagement;
 using WinRT.Interop;
 
 namespace EasyDock;
 
 public sealed partial class SettingsWindow : Window
 {
+    private enum SettingsPage
+    {
+        Basic,
+        Appearance,
+    }
+
+    private static readonly TimeSpan PageExitDuration = TimeSpan.FromMilliseconds(90);
+    private static readonly TimeSpan PageEnterDuration = TimeSpan.FromMilliseconds(230);
+    private const double PageExitOffset = 16;
+    private const double PageEnterOffset = 30;
+
     private readonly App _app;
     private readonly IntPtr _hwnd;
+    private readonly bool _animationsEnabled;
     private bool _loading;
+    private SettingsPage _currentPage = SettingsPage.Basic;
+    private Storyboard? _pageStoryboard;
 
     public SettingsWindow(App app)
     {
         _app = app;
         InitializeComponent();
+        _animationsEnabled = ReadAnimationsEnabled();
         SettingsNavigation.SelectedItem = BasicNavItem;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -86,10 +103,142 @@ public sealed partial class SettingsWindow : Window
         NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         string page = args.SelectedItemContainer?.Tag as string ?? "basic";
-        bool appearance = string.Equals(page, "appearance", StringComparison.Ordinal);
-        BasicScroll.Visibility = appearance ? Visibility.Collapsed : Visibility.Visible;
-        AppearanceScroll.Visibility = appearance ? Visibility.Visible : Visibility.Collapsed;
-        (appearance ? AppearanceScroll : BasicScroll).ChangeView(null, 0, null, true);
+        var target = string.Equals(page, "appearance", StringComparison.Ordinal)
+            ? SettingsPage.Appearance
+            : SettingsPage.Basic;
+        if (target == _currentPage) return;
+        _currentPage = target;
+        SwitchPage(target);
+    }
+
+    /// <summary>
+    /// Finish any in-flight transition before starting another. Both page
+    /// visuals are restored to their resting values, so rapid navigation can
+    /// never leave a page stranded at partial opacity or a translated offset.
+    /// </summary>
+    private void CancelPageTransition()
+    {
+        var storyboard = _pageStoryboard;
+        _pageStoryboard = null;
+        storyboard?.Stop();
+        ResetPage(BasicScroll, BasicPageOffset);
+        ResetPage(AppearanceScroll, AppearancePageOffset);
+    }
+
+    private void SwitchPage(SettingsPage target)
+    {
+        CancelPageTransition();
+
+        bool appearance = target == SettingsPage.Appearance;
+        var incoming = appearance ? AppearanceScroll : BasicScroll;
+        var incomingOffset = appearance ? AppearancePageOffset : BasicPageOffset;
+        var outgoing = appearance ? BasicScroll : AppearanceScroll;
+        var outgoingOffset = appearance ? BasicPageOffset : AppearancePageOffset;
+
+        // An interrupted transition may already have uncovered the requested
+        // page. Settle there instead of animating the page against itself.
+        if (incoming.Visibility == Visibility.Visible)
+        {
+            outgoing.Visibility = Visibility.Collapsed;
+            ResetPage(incoming, incomingOffset);
+            return;
+        }
+
+        outgoing.Visibility = Visibility.Visible;
+        ResetPage(outgoing, outgoingOffset);
+        if (!_animationsEnabled)
+        {
+            ShowPageWithoutAnimation(outgoing, incoming);
+            return;
+        }
+
+        // Basic is first and Appearance second: moving down the navigation
+        // stack brings the new page up from below; going back reverses it.
+        double direction = appearance ? 1 : -1;
+        incoming.Opacity = 0;
+        incomingOffset.Y = direction * PageEnterOffset;
+        incoming.Visibility = Visibility.Visible;
+        outgoing.IsHitTestVisible = false;
+        incoming.IsHitTestVisible = false;
+        incoming.ChangeView(null, 0, null, true);
+
+        // Keep both moves in one storyboard. The incoming page waits exactly
+        // until the outgoing page has faded away, without relying on a second
+        // Storyboard.Completed callback (which can add a visible blank gap).
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(CreateDoubleAnimation(
+            outgoing, "Opacity", 1, 0, TimeSpan.Zero, PageExitDuration, EasingMode.EaseIn));
+        storyboard.Children.Add(CreateDoubleAnimation(
+            outgoingOffset, "Y", 0, -direction * PageExitOffset,
+            TimeSpan.Zero, PageExitDuration, EasingMode.EaseIn));
+        storyboard.Children.Add(CreateDoubleAnimation(
+            incoming, "Opacity", 0, 1, PageExitDuration, PageEnterDuration, EasingMode.EaseOut));
+        storyboard.Children.Add(CreateDoubleAnimation(
+            incomingOffset, "Y", direction * PageEnterOffset, 0,
+            PageExitDuration, PageEnterDuration, EasingMode.EaseOut));
+
+        _pageStoryboard = storyboard;
+        storyboard.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_pageStoryboard, storyboard)) return;
+            _pageStoryboard = null;
+            outgoing.Visibility = Visibility.Collapsed;
+            ResetPage(outgoing, outgoingOffset);
+            ResetPage(incoming, incomingOffset);
+        };
+        storyboard.Begin();
+    }
+
+    private void ShowPageWithoutAnimation(ScrollViewer outgoing, ScrollViewer incoming)
+    {
+        outgoing.Visibility = Visibility.Collapsed;
+        ResetPage(outgoing,
+            ReferenceEquals(outgoing, BasicScroll) ? BasicPageOffset : AppearancePageOffset);
+        incoming.Visibility = Visibility.Visible;
+        ResetPage(incoming,
+            ReferenceEquals(incoming, BasicScroll) ? BasicPageOffset : AppearancePageOffset);
+        incoming.ChangeView(null, 0, null, true);
+    }
+
+    private static void ResetPage(ScrollViewer page, TranslateTransform offset)
+    {
+        page.Opacity = 1;
+        offset.Y = 0;
+        page.IsHitTestVisible = true;
+    }
+
+    private static bool ReadAnimationsEnabled()
+    {
+        try
+        {
+            return new UISettings().AnimationsEnabled;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static DoubleAnimation CreateDoubleAnimation(
+        DependencyObject target,
+        string property,
+        double from,
+        double to,
+        TimeSpan beginTime,
+        TimeSpan duration,
+        EasingMode easingMode)
+    {
+        var animation = new DoubleAnimation
+        {
+            From = from,
+            To = to,
+            BeginTime = beginTime,
+            Duration = new Duration(duration),
+            EasingFunction = new CubicEase { EasingMode = easingMode },
+        };
+        Storyboard.SetTarget(animation, target);
+        Storyboard.SetTargetProperty(animation, property);
+        return animation;
     }
 
     private void LoadControlsFromSettings()
