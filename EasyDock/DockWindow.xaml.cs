@@ -102,6 +102,11 @@ public sealed partial class DockWindow : Window
     private DispatcherQueueTimer? _pendingSinkTimer;
     private DispatcherQueueTimer? _foregroundWatchTimer;
     private MenuFlyout? _activeContextMenu;
+    // A context menu opened from the desktop layer temporarily activates the
+    // Dock so the native flyout is topmost and gets normal light-dismiss/keyboard
+    // behavior. The Dock's own mode stays Bottom; this flag restores the layer.
+    private bool _contextMenuRaised;
+    private IntPtr _contextMenuPreviousForeground;
     private long _foregroundLostSince;
     private bool _iconMenuOpen;
     private double _layoutFit = 1.0;
@@ -1001,7 +1006,9 @@ public sealed partial class DockWindow : Window
         ApplyHoverLayout();
         if (_mode != DockMode.Bottom && _mode != DockMode.Foreground) return;
         var rect = ComputeTargetRect(out _);
-        IntPtr z = _mode == DockMode.Bottom ? NativeMethods.HWND_BOTTOM : NativeMethods.HWND_TOPMOST;
+        IntPtr z = _mode == DockMode.Bottom && !_contextMenuRaised
+            ? NativeMethods.HWND_BOTTOM
+            : NativeMethods.HWND_TOPMOST;
         uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
         if (_mode == DockMode.Bottom) flags |= NativeMethods.SWP_SHOWWINDOW;
         _ = NativeMethods.SetWindowPos(_hwnd, z, rect.Left, rect.Top, rect.Width, rect.Height, flags);
@@ -1013,6 +1020,7 @@ public sealed partial class DockWindow : Window
     public void ShowAtBottom()
     {
         if (_disposed) return;
+        DismissContextMenuForModeChange();
         _app.Log("Dock ShowAtBottom");
         _mode = DockMode.AnimatingOut;
         _backdropForegroundLayer = false;
@@ -1349,7 +1357,8 @@ public sealed partial class DockWindow : Window
             sender.Stop();
             return;
         }
-        if (_mode != DockMode.Foreground && _mode != DockMode.AnimatingIn)
+        bool contextMenuRaised = _contextMenuRaised && _mode == DockMode.Bottom;
+        if (_mode != DockMode.Foreground && _mode != DockMode.AnimatingIn && !contextMenuRaised)
         {
             sender.Stop();
             return;
@@ -1359,6 +1368,36 @@ public sealed partial class DockWindow : Window
         // real (for example a mouse click activating a summon that did not get
         // focus). Re-applying the policy here also catches that case.
         NativeMethods.DisableWindowFrameShadow(_hwnd);
+
+        if (contextMenuRaised)
+        {
+            // Desktop-layer menus borrow foreground activation for their owner.
+            // WinUI does not reliably raise Activated for every focus transfer,
+            // so close the native flyout explicitly once another window wins.
+            // Keep a short grace period: expanding a submenu can bounce window
+            // activation without the user actually leaving the menu.
+            if (_activeContextMenu == null)
+            {
+                sender.Stop();
+                return;
+            }
+            if (NativeMethods.GetForegroundWindow() == _hwnd)
+            {
+                _foregroundLostSince = 0;
+                return;
+            }
+            long lostNow = Environment.TickCount64;
+            if (_foregroundLostSince == 0)
+            {
+                _foregroundLostSince = lostNow;
+                return;
+            }
+            if (lostNow - _foregroundLostSince < 120) return;
+            _foregroundLostSince = 0;
+            _app.Log("Dock context menu lost foreground -> dismiss");
+            _activeContextMenu.Hide();
+            return;
+        }
 
         if (NativeMethods.GetForegroundWindow() == _hwnd)
         {
@@ -1450,6 +1489,7 @@ public sealed partial class DockWindow : Window
     private void SummonDockCore(bool fromStartup)
     {
         if (_disposed) return;
+        DismissContextMenuForModeChange();
         EnsureForegroundWatch();
         _foregroundLostSince = 0;
         if (_mode == DockMode.Foreground)
@@ -1508,6 +1548,9 @@ public sealed partial class DockWindow : Window
     public void SendToBottom(bool animate = true)
     {
         if (_disposed) return;
+        // A menu raised from the desktop layer has no separate window state;
+        // closing it lets the normal sink path continue.
+        if (_contextMenuRaised) _activeContextMenu?.Hide();
         CancelPendingSink();
         if (_mode == DockMode.Bottom || _mode == DockMode.AnimatingOut) return;
         _pointerInside = false;
@@ -2354,6 +2397,12 @@ public sealed partial class DockWindow : Window
         }
         PauseBackdropBlurCapture();
         _foregroundLostSince = 0;
+        bool raisedHere = false;
+        if (_mode == DockMode.Bottom && !_contextMenuRaised)
+        {
+            raisedHere = true;
+            RaiseDockForContextMenu();
+        }
         menu.Closed += (_, _) =>
         {
             if (!ReferenceEquals(_activeContextMenu, menu)) return;
@@ -2365,6 +2414,7 @@ public sealed partial class DockWindow : Window
                 _contextMenuIconIndex = -1;
                 EnsureSpringAnimation();
             }
+            if (_contextMenuRaised) RestoreDockAfterContextMenu();
             RefreshBackdropBlur();
         };
         try
@@ -2382,9 +2432,83 @@ public sealed partial class DockWindow : Window
                     _contextMenuIconIndex = -1;
                     EnsureSpringAnimation();
                 }
+                if (raisedHere) RestoreDockAfterContextMenu();
             }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Desktop-layer menus need a foreground owner: WinUI sets the menu popup's
+    /// topmost flag from its owner and uses the owner's deactivation for
+    /// light-dismiss. Only the window activation and Z-order are borrowed here;
+    /// _mode remains Bottom so the regular summon/sink animation is untouched.
+    /// </summary>
+    private void RaiseDockForContextMenu()
+    {
+        _contextMenuPreviousForeground = NativeMethods.GetForegroundWindow();
+        _contextMenuRaised = true;
+        StopForegroundWatch();
+        ApplyExStyles(true);
+        var rect = ComputeTargetRect(out _);
+        _ = NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_TOPMOST, rect.Left, rect.Top, rect.Width, rect.Height,
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER | NativeMethods.SWP_SHOWWINDOW);
+        ForceForegroundWindow();
+        EnsureForegroundWatch();
+        NativeMethods.DisableWindowFrameShadow(_hwnd);
+        _app.Log("Dock context menu raised above foreground");
+    }
+
+    /// <summary>Drop the temporary activation and restore the desktop-layer policy.</summary>
+    private void RestoreDockAfterContextMenu()
+    {
+        if (!_contextMenuRaised) return;
+        _contextMenuRaised = false;
+        IntPtr previousForeground = _contextMenuPreviousForeground;
+        _contextMenuPreviousForeground = IntPtr.Zero;
+        if (_mode != DockMode.Bottom)
+        {
+            // An explicit summon took over while the menu was open.
+            return;
+        }
+
+        StopForegroundWatch();
+        _foregroundLostSince = 0;
+        ApplyExStyles(false);
+        var rect = ComputeTargetRect(out _);
+        _ = NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_BOTTOM, rect.Left, rect.Top, rect.Width, rect.Height,
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER | NativeMethods.SWP_SHOWWINDOW);
+        NativeMethods.DisableWindowFrameShadow(_hwnd);
+
+        // If the menu closed without the user focus-moving elsewhere (Esc or an
+        // in-place action), return focus to the app they were using. If the Dock
+        // was already foreground before the raise, fall back to the desktop.
+        if (NativeMethods.GetForegroundWindow() == _hwnd)
+        {
+            IntPtr target = previousForeground != IntPtr.Zero && previousForeground != _hwnd
+                ? previousForeground
+                : NativeMethods.GetShellWindow();
+            bool restored = target != IntPtr.Zero && target != _hwnd &&
+                            NativeMethods.SetForegroundWindow(target);
+            if (!restored && NativeMethods.GetForegroundWindow() == _hwnd)
+            {
+                IntPtr shell = NativeMethods.GetShellWindow();
+                if (shell != IntPtr.Zero && shell != _hwnd)
+                {
+                    _ = NativeMethods.SetForegroundWindow(shell);
+                }
+            }
+        }
+        _app.Log("Dock context menu closed -> desktop layer restored");
+    }
+
+    /// <summary>Clear the borrowed menu activation when a real window mode takes over.</summary>
+    private void DismissContextMenuForModeChange()
+    {
+        if (!_contextMenuRaised) return;
+        _contextMenuRaised = false;
+        _contextMenuPreviousForeground = IntPtr.Zero;
+        _activeContextMenu?.Hide();
     }
 
     private MenuFlyoutSubItem BuildThisPcMoreMenu()
