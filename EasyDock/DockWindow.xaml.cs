@@ -2354,7 +2354,11 @@ public sealed partial class DockWindow : Window
         if (highlighted >= 0)
         {
             int index = highlighted;
-            var remove = new MenuFlyoutItem { Text = "从 Dock 移除" };
+            var remove = new MenuFlyoutItem
+            {
+                Text = "从 Dock 移除",
+                Icon = MenuIcon("\uE738"),
+            };
             remove.Click += (_, _) => RemoveItemAt(index);
             menu.Items.Add(remove);
 
@@ -2366,7 +2370,11 @@ public sealed partial class DockWindow : Window
                 }
                 else if (folder == DockShellFolder.RecycleBin)
                 {
-                    var empty = new MenuFlyoutItem { Text = "清空回收站" };
+                    var empty = new MenuFlyoutItem
+                    {
+                        Text = "清空回收站",
+                        Icon = MenuIcon("\uE74D"),
+                    };
                     empty.Click += (_, _) => _app.EmptyRecycleBin();
                     menu.Items.Add(empty);
                 }
@@ -2375,7 +2383,11 @@ public sealed partial class DockWindow : Window
 
         menu.Items.Add(BuildAddMenu());
         menu.Items.Add(new MenuFlyoutSeparator());
-        var settings = new MenuFlyoutItem { Text = "EasyDock 设置…" };
+        var settings = new MenuFlyoutItem
+        {
+            Text = "EasyDock 设置…",
+            Icon = MenuIcon("\uE713"),
+        };
         settings.Click += (_, _) => _app.ShowSettings();
         menu.Items.Add(settings);
 
@@ -2517,11 +2529,23 @@ public sealed partial class DockWindow : Window
 
     private MenuFlyoutSubItem BuildThisPcMoreMenu()
     {
-        var more = new MenuFlyoutSubItem { Text = "更多" };
-        var manage = new MenuFlyoutItem { Text = "管理" };
+        var more = new MenuFlyoutSubItem
+        {
+            Text = "更多",
+            Icon = MenuIcon("\uE712"),
+        };
+        var manage = new MenuFlyoutItem
+        {
+            Text = "管理",
+            Icon = MenuIcon("\uE912"),
+        };
         manage.Click += (_, _) => _app.OpenComputerManagement();
         more.Items.Add(manage);
-        var properties = new MenuFlyoutItem { Text = "属性" };
+        var properties = new MenuFlyoutItem
+        {
+            Text = "属性",
+            Icon = MenuIcon("\uE946"),
+        };
         properties.Click += (_, _) => _app.OpenThisPcProperties();
         more.Items.Add(properties);
         return more;
@@ -2529,22 +2553,47 @@ public sealed partial class DockWindow : Window
 
     private MenuFlyoutSubItem BuildAddMenu()
     {
-        var add = new MenuFlyoutSubItem { Text = "添加" };
+        var add = new MenuFlyoutSubItem
+        {
+            Text = "添加",
+            Icon = MenuIcon("\uE710"),
+        };
 
-        var thisPc = new MenuFlyoutItem { Text = "此电脑" };
+        var thisPc = new MenuFlyoutItem
+        {
+            Text = "此电脑",
+            Icon = MenuIcon("\uE7F4"),
+        };
         thisPc.Click += (_, _) => _app.AddBuiltInDockItem(DockShellFolder.ThisPc);
         add.Items.Add(thisPc);
 
-        var recycleBin = new MenuFlyoutItem { Text = "回收站" };
+        var recycleBin = new MenuFlyoutItem
+        {
+            Text = "回收站",
+            Icon = MenuIcon("\uE74D"),
+        };
         recycleBin.Click += (_, _) => _app.AddBuiltInDockItem(DockShellFolder.RecycleBin);
         add.Items.Add(recycleBin);
 
         add.Items.Add(new MenuFlyoutSeparator());
 
-        var newShortcut = new MenuFlyoutItem { Text = "新快捷方式" };
+        var newShortcut = new MenuFlyoutItem
+        {
+            Text = "新快捷方式",
+            Icon = MenuIcon("\uE71B"),
+        };
         newShortcut.Click += (_, _) => _app.BeginNewShortcutFromShell();
         add.Items.Add(newShortcut);
         return add;
+    }
+
+    private FontIcon MenuIcon(string glyph)
+    {
+        return new FontIcon
+        {
+            Glyph = glyph,
+            Style = (Style)RootGrid.Resources["DockMenuIconStyle"],
+        };
     }
 
     /// <summary>Developer/test hook: open the same context menu used by right-click.</summary>
