@@ -109,6 +109,7 @@ public sealed partial class DockWindow : Window
     private IntPtr _contextMenuPreviousForeground;
     private long _foregroundLostSince;
     private bool _iconMenuOpen;
+    private bool _menuPopupExclusionErrorLogged;
     private double _layoutFit = 1.0;
     private double _hoverReserveDip;
     private double _currentCapsuleLeftDip;
@@ -691,7 +692,7 @@ public sealed partial class DockWindow : Window
         if (frame == null) return;
         try
         {
-            if (_disposed || _iconMenuOpen || _backdropBlurRequest == null ||
+            if (_disposed || _backdropBlurRequest == null ||
                 !BlurModes.IsEnabled(_app.State.Settings.BlurMode))
                 return;
             DisplayBlurFrame(frame);
@@ -787,13 +788,6 @@ public sealed partial class DockWindow : Window
         string blurMode = BlurModes.Normalize(_app.State.Settings.BlurMode);
         bool wantCaptureExclusion = blurMode == BlurModes.Live && _backdropForegroundLayer;
         bool exclusionReady = SetCaptureExclusion(wantCaptureExclusion);
-        if (_iconMenuOpen)
-        {
-            // Keep the already blurred canvas visible, but do not sample our
-            // own open flyout into the next frame.
-            if (blurMode == BlurModes.Live) PauseBackdropBlurCapture();
-            return;
-        }
         if (blurMode == BlurModes.Off)
         {
             Volatile.Write(ref _backdropBlurRequest, null);
@@ -814,9 +808,10 @@ public sealed partial class DockWindow : Window
             EnsureWallpaperBlurFrame();
             return;
         }
-        // Keep the two layers separate: desktop uses only the shell (wallpaper
-        // and desktop icons, never windows above the Dock); only a summoned
-        // foreground Dock reads the composited screen, with itself excluded.
+        // Keep the two layers separate: the resting desktop Dock uses only the
+        // shell (wallpaper and desktop icons, never windows above it). A
+        // summoned Dock or a context menu raised to the foreground reads the
+        // composited screen, with the Dock and its flyouts excluded.
         bool screenCapture = _backdropForegroundLayer && exclusionReady;
         long revision = ++_backdropBlurRevision;
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
@@ -1368,6 +1363,7 @@ public sealed partial class DockWindow : Window
         // real (for example a mouse click activating a summon that did not get
         // focus). Re-applying the policy here also catches that case.
         NativeMethods.DisableWindowFrameShadow(_hwnd);
+        if (_iconMenuOpen) UpdateMenuPopupCaptureExclusion(true);
 
         if (contextMenuRaised)
         {
@@ -2395,7 +2391,6 @@ public sealed partial class DockWindow : Window
             EnsureSpringAnimation();
             ApplyAllIconTransforms();
         }
-        PauseBackdropBlurCapture();
         _foregroundLostSince = 0;
         bool raisedHere = false;
         if (_mode == DockMode.Bottom && !_contextMenuRaised)
@@ -2408,6 +2403,7 @@ public sealed partial class DockWindow : Window
             if (!ReferenceEquals(_activeContextMenu, menu)) return;
             _activeContextMenu = null;
             _iconMenuOpen = false;
+            UpdateMenuPopupCaptureExclusion(false);
             _foregroundLostSince = 0;
             if (_contextMenuIconIndex >= 0)
             {
@@ -2420,6 +2416,7 @@ public sealed partial class DockWindow : Window
         try
         {
             menu.ShowAt(RootGrid, position);
+            UpdateMenuPopupCaptureExclusion(true);
         }
         catch
         {
@@ -2432,7 +2429,12 @@ public sealed partial class DockWindow : Window
                     _contextMenuIconIndex = -1;
                     EnsureSpringAnimation();
                 }
-                if (raisedHere) RestoreDockAfterContextMenu();
+                UpdateMenuPopupCaptureExclusion(false);
+                if (raisedHere)
+                {
+                    RestoreDockAfterContextMenu();
+                    RefreshBackdropBlur();
+                }
             }
             throw;
         }
@@ -2441,8 +2443,9 @@ public sealed partial class DockWindow : Window
     /// <summary>
     /// Desktop-layer menus need a foreground owner: WinUI sets the menu popup's
     /// topmost flag from its owner and uses the owner's deactivation for
-    /// light-dismiss. Only the window activation and Z-order are borrowed here;
-    /// _mode remains Bottom so the regular summon/sink animation is untouched.
+    /// light-dismiss. Window activation, Z-order and the live foreground
+    /// backdrop are borrowed here; _mode remains Bottom so the regular
+    /// summon/sink animation is untouched.
     /// </summary>
     private void RaiseDockForContextMenu()
     {
@@ -2456,6 +2459,8 @@ public sealed partial class DockWindow : Window
         ForceForegroundWindow();
         EnsureForegroundWatch();
         NativeMethods.DisableWindowFrameShadow(_hwnd);
+        _backdropForegroundLayer = true;
+        RefreshBackdropBlur();
         _app.Log("Dock context menu raised above foreground");
     }
 
@@ -2472,6 +2477,7 @@ public sealed partial class DockWindow : Window
             return;
         }
 
+        _backdropForegroundLayer = false;
         StopForegroundWatch();
         _foregroundLostSince = 0;
         ApplyExStyles(false);
@@ -2500,6 +2506,39 @@ public sealed partial class DockWindow : Window
             }
         }
         _app.Log("Dock context menu closed -> desktop layer restored");
+    }
+
+    /// <summary>
+    /// WinUI menu flyouts are separate top-level windows. Exclude them from the
+    /// foreground screen capture while the menu is open so the Dock's live blur
+    /// never samples its own flyout, then clear the affinity on close.
+    /// </summary>
+    private void UpdateMenuPopupCaptureExclusion(bool exclude)
+    {
+        var popups = new List<IntPtr>();
+        var className = new StringBuilder(128);
+        NativeMethods.EnumWindows((h, l) =>
+        {
+            // GW_OWNER = 4. Only popup windows owned by this Dock belong here.
+            if (NativeMethods.GetWindow(h, 4) != _hwnd) return true;
+            className.Clear();
+            if (NativeMethods.GetClassNameW(h, className, className.Capacity) <= 0) return true;
+            if (className.ToString().StartsWith("Microsoft.UI.Content.PopupWindowSiteBridge",
+                    StringComparison.Ordinal))
+                popups.Add(h);
+            return true;
+        }, IntPtr.Zero);
+
+        foreach (IntPtr popup in popups)
+        {
+            bool ok = NativeMethods.SetWindowDisplayAffinity(popup,
+                exclude ? NativeMethods.WDA_EXCLUDEFROMCAPTURE : 0);
+            if (!ok && exclude && !_menuPopupExclusionErrorLogged)
+            {
+                _menuPopupExclusionErrorLogged = true;
+                _app.Log("Context menu capture exclusion failed: " + Marshal.GetLastWin32Error());
+            }
+        }
     }
 
     /// <summary>Clear the borrowed menu activation when a real window mode takes over.</summary>
