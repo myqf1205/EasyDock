@@ -17,6 +17,7 @@ public sealed partial class SettingsWindow : Window
     {
         _app = app;
         InitializeComponent();
+        SettingsNavigation.SelectedItem = BasicNavItem;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         _hwnd = WindowNative.GetWindowHandle(this);
@@ -32,8 +33,8 @@ public sealed partial class SettingsWindow : Window
 
         var monitor = _app.GetSelectedMonitor();
         double scale = monitor.Scale;
-        int w = (int)Math.Round(880 * scale);
-        int h = (int)Math.Round(870 * scale);
+        int w = (int)Math.Round(1040 * scale);
+        int h = (int)Math.Round(760 * scale);
         var work = monitor.Work;
         int x = work.Left + Math.Max(0, (work.Width - w) / 2);
         int y = work.Top + Math.Max(0, (work.Height - h) / 2);
@@ -79,6 +80,16 @@ public sealed partial class SettingsWindow : Window
         {
             // The controls remain usable even if a host blocks title-bar styling.
         }
+    }
+
+    private void SettingsNavigation_SelectionChanged(
+        NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        string page = args.SelectedItemContainer?.Tag as string ?? "basic";
+        bool appearance = string.Equals(page, "appearance", StringComparison.Ordinal);
+        BasicScroll.Visibility = appearance ? Visibility.Collapsed : Visibility.Visible;
+        AppearanceScroll.Visibility = appearance ? Visibility.Visible : Visibility.Collapsed;
+        (appearance ? AppearanceScroll : BasicScroll).ChangeView(null, 0, null, true);
     }
 
     private void LoadControlsFromSettings()

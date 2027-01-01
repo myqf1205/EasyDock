@@ -213,3 +213,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-winui-inst
 本项目采用 GNU General Public License v3.0，详见 [LICENSE](LICENSE)。
 
 界面字体使用随程序分发的 HarmonyOS Sans SC；字体版权与许可条款见 [字体 LICENSE.txt](EasyDock/Assets/Fonts/LICENSE.txt)。
+
+界面符号图标使用 WinUI 原生主题资源 `SymbolThemeFontFamily`，由系统在 Windows 11 上使用 Segoe Fluent Icons、在 Windows 10 上使用 Segoe MDL2 Assets 提供；程序不内置任何微软字体文件。
