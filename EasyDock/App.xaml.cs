@@ -1193,6 +1193,15 @@ public partial class App : Application
             case 26:
                 Dock?.TestShowDockContextMenu((int)(lParam & 0xFFFF));
                 break;
+            case 27:
+                Log("BLUR " + Dock?.GetBackdropBlurDebug());
+                break;
+            case 28:
+                Dock?.TestRevealBackdropForCapture();
+                break;
+            case 29:
+                Dock?.TestResumeBackdropBlur();
+                break;
         }
     }
 

@@ -151,6 +151,10 @@ public sealed partial class DockWindow : Window
     private CancellationTokenSource? _wallpaperBlurCts;
     private string? _wallpaperBlurKey;
     private bool _wallpaperBlurErrorLogged;
+    private long _blurFramesRendered;
+    private long _blurFramesApplied;
+    private long _blurLastRenderedTick;
+    private bool _blurLastScreenCapture;
     private RectI _backdropCanvasScreenRect;
     private RectI _backdropMonitorScreenRect;
     private double _backdropScale = 1.0;
@@ -165,7 +169,7 @@ public sealed partial class DockWindow : Window
     private enum BackdropVisualAnimation { None, PopIn, Sink }
 
     private sealed record BackdropBlurRequest(RectI ScreenRect, double SurfaceWidthDip, double SurfaceHeightDip,
-        double BlurDip, bool ForegroundCapture, long Revision);
+        double BlurDip, bool ScreenCapture, long Revision);
 
     public IntPtr Hwnd => _hwnd;
     public bool IsSummonedOrAnimating => _mode == DockMode.Foreground || _mode == DockMode.AnimatingIn;
@@ -591,7 +595,6 @@ public sealed partial class DockWindow : Window
         using var renderer = new BackdropBlurRenderer();
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(BlurFrameIntervalMs));
         bool hasCaptureResources = false;
-        BackdropBlurRequest? lastDesktopSnapshot = null;
         try
         {
             while (await timer.WaitForNextTickAsync(cancellationToken))
@@ -604,23 +607,15 @@ public sealed partial class DockWindow : Window
                         renderer.Reset();
                         hasCaptureResources = false;
                     }
-                    lastDesktopSnapshot = null;
                     continue;
                 }
-
-                // PrintWindow of the shell is expensive and serializes with DWM.
-                // While the Dock sits on the desktop layer, take one snapshot
-                // for each explicit request and reuse the existing frame until
-                // geometry or settings actually change. Only the foreground
-                // (screen composited behind the summoned Dock) is live at 30Hz.
-                if (!request.ForegroundCapture && request == lastDesktopSnapshot) continue;
 
                 hasCaptureResources = true;
                 BlurFrame? frame;
                 try
                 {
                     frame = renderer.Render(request.ScreenRect, request.SurfaceWidthDip,
-                        request.SurfaceHeightDip, request.BlurDip, request.ForegroundCapture);
+                        request.SurfaceHeightDip, request.BlurDip, request.ScreenCapture);
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -630,18 +625,18 @@ public sealed partial class DockWindow : Window
                     // the last valid frame visible instead of disabling blur.
                     renderer.Reset();
                     hasCaptureResources = false;
-                    lastDesktopSnapshot = null;
                     _ = _uiQueue.TryEnqueue(() => LogBackdropBlurRetry(ex));
                     continue;
                 }
-                if (request.ForegroundCapture) lastDesktopSnapshot = null;
-                else lastDesktopSnapshot = request;
                 if (frame == null) continue;
                 if (cancellationToken.IsCancellationRequested)
                 {
                     frame.Return();
                     break;
                 }
+                Interlocked.Increment(ref _blurFramesRendered);
+                Interlocked.Exchange(ref _blurLastRenderedTick, Stopwatch.GetTimestamp());
+                Volatile.Write(ref _blurLastScreenCapture, request.ScreenCapture);
                 QueueBackdropBlurFrame(frame);
             }
         }
@@ -695,6 +690,7 @@ public sealed partial class DockWindow : Window
                 !BlurModes.IsEnabled(_app.State.Settings.BlurMode))
                 return;
             DisplayBlurFrame(frame);
+            Interlocked.Increment(ref _blurFramesApplied);
         }
         finally
         {
@@ -813,14 +809,15 @@ public sealed partial class DockWindow : Window
             EnsureWallpaperBlurFrame();
             return;
         }
-        // Only 实时模糊 uses live capture, and only it upgrades to the actual
-        // composited foreground once the Dock really owns the foreground.
-        bool foregroundCapture = _backdropForegroundLayer && exclusionReady;
+        // Keep the two layers separate: desktop uses only the shell (wallpaper
+        // and desktop icons, never windows above the Dock); only a summoned
+        // foreground Dock reads the composited screen, with itself excluded.
+        bool screenCapture = _backdropForegroundLayer && exclusionReady;
         long revision = ++_backdropBlurRevision;
         Volatile.Write(ref _backdropBlurRequest, new BackdropBlurRequest(
             _backdropCanvasScreenRect, _backdropCanvasWidthDip, _backdropCanvasHeightDip,
             BackdropBlurRenderer.BlurDipFromPercent(_app.State.Settings.BackgroundBlurPercent),
-            foregroundCapture, revision));
+            screenCapture, revision));
     }
 
     /// <summary>
@@ -2079,6 +2076,29 @@ public sealed partial class DockWindow : Window
                $"reserve={_hoverReserveDip:0.00} fit={_layoutFit:0.000} capsuleLeft={_currentCapsuleLeftDip:0.00} " +
                $"capsuleWidth={_currentCapsuleWidthDip:0.00} centers=[{centers}] expandOnHover={ExpandOnHover}";
     }
+
+    public string GetBackdropBlurDebug()
+    {
+        BackdropBlurRequest? request = Volatile.Read(ref _backdropBlurRequest);
+        long tick = Volatile.Read(ref _blurLastRenderedTick);
+        double ageMs = tick == 0
+            ? -1
+            : (Stopwatch.GetTimestamp() - tick) * 1000.0 / Stopwatch.Frequency;
+        return $"mode={_mode} blurMode={BlurModes.Normalize(_app.State.Settings.BlurMode)} " +
+               $"request={(request == null ? "none" : request.ScreenCapture ? "screen" : "shell")} " +
+               $"exclusion={_captureExclusionActive} lastSource={(_blurLastScreenCapture ? "screen" : "shell")} " +
+               $"framesRendered={Volatile.Read(ref _blurFramesRendered)} " +
+               $"framesApplied={Volatile.Read(ref _blurFramesApplied)} lastFrameAgeMs={ageMs:0}";
+    }
+
+    /// <summary>Test only: stop sampling and let other capture tools see the last rendered Dock.</summary>
+    public void TestRevealBackdropForCapture()
+    {
+        PauseBackdropBlurCapture();
+        SetCaptureExclusion(false);
+    }
+
+    public void TestResumeBackdropBlur() => RefreshBackdropBlur();
 
     public void TestSimulateDeactivation()
     {

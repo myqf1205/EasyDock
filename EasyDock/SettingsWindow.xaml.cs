@@ -179,7 +179,7 @@ public sealed partial class SettingsWindow : Window
         {
             BlurModes.Off => "通透：完全关闭背景模糊，不再采集或绘制模糊层，只保留 Dock 底色。",
             BlurModes.Wallpaper => "壁纸模糊：仅使用一张提前计算好的壁纸模糊图，固定 50%，不可调整，也不参与实时截图或计算。",
-            _ => "实时模糊：Dock 在桌面层时使用桌面层内容，唤到前台后实时采样实际合成背景。数值越大越模糊；拖动时立即更新。",
+            _ => "实时模糊：Dock 停在桌面层时只持续刷新桌面壁纸和图标（不含上层窗口）；唤到前台后才采样实际合成背景。数值越大越模糊；拖动时立即更新。",
         };
         BackgroundTransparencyValue.Text = $"{s.BackgroundTransparency:0}%";
         BackgroundTransparencyHint.Text = s.BackgroundTransparency >= 99.5

@@ -25,12 +25,14 @@ internal sealed class BlurFrame
 
 /// <summary>
 /// Captures and blurs the background of the screen-anchored Dock canvas.
-/// - A desktop-layer snapshot is rendered once via PrintWindow (wallpaper and
-///   icons, never foreground windows). The caller discards it while the Dock is
-///   still behind the desktop layer; it is not a 30 fps capture source.
-/// - Foreground capture is a fast BitBlt of the composited screen. The Dock is
-///   kept excluded from capture for the whole foreground session by the caller
-///   so repeated affinity changes never disturb desktop composition.
+/// - On the desktop layer a tiny off-screen helper shows a live DWM thumbnail of
+///   the desktop shell. DWM crops and scales it to the Dock canvas; it contains
+///   wallpaper and desktop icons, including animated wallpapers, but excludes
+///   every ordinary application window above the Dock. The caller refreshes it
+///   continuously. A full-shell PrintWindow snapshot is the fallback.
+/// - In front, the source is a fast BitBlt of the composited screen. The caller
+///   excludes the Dock from capture for the whole foreground session so the
+///   window never samples itself and display affinity is not toggled per frame.
 /// All pixels stay in memory.
 /// </summary>
 internal sealed class BackdropBlurRenderer : IDisposable
@@ -66,8 +68,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private IntPtr _bitmap;
     private IntPtr _originalBitmap;
     // PrintWindow renders the shell desktop from its own top-left corner and
-    // ignores HDC viewport offsets. Keep a full-desktop surface as the capture
-    // source, then copy the screen-aligned region into the small target bitmap.
+    // ignores HDC origin offsets. Keep a full-desktop surface as the fallback
+    // capture source, then copy the screen-aligned region into the target bitmap.
     private IntPtr _desktopDc;
     private IntPtr _desktopBitmap;
     private IntPtr _desktopOriginalBitmap;
@@ -86,6 +88,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
     private double _lastSurfaceHeightDip;
     private double _lastBlurDip;
     private ulong _lastCaptureHash;
+    private DesktopThumbnailCapture? _desktopThumbnail;
+    private bool _desktopThumbnailUnavailable;
     private bool _disposed;
 
     /// <summary>
@@ -93,7 +97,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
     /// the virtual screen (for example during the off-screen slide-in frame).
     /// </summary>
     public BlurFrame? Render(RectI screenRect, double surfaceWidthDip, double surfaceHeightDip,
-        double blurDip, bool foregroundCapture)
+        double blurDip, bool screenCapture)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (screenRect.Width < 2 || screenRect.Height < 2 || surfaceWidthDip < 2 || surfaceHeightDip < 2)
@@ -108,8 +112,25 @@ internal sealed class BackdropBlurRenderer : IDisposable
             screenRect.Right > virtualX + virtualWidth || screenRect.Bottom > virtualY + virtualHeight)
             return null;
 
-        if (!Capture(screenRect, foregroundCapture)) return null;
-        ulong captureHash = CaptureHash(screenRect.Width, screenRect.Height);
+        int wantWidth = Math.Max(16, (int)Math.Ceiling(surfaceWidthDip * TextureScale));
+        int wantHeight = Math.Max(16, (int)Math.Ceiling(surfaceHeightDip * TextureScale));
+        int newOutputWidth = (wantWidth + 15) / 16 * 16;
+        int newOutputHeight = wantHeight;
+        int thumbnailWidth = 0;
+        int thumbnailHeight = 0;
+        if (!screenCapture)
+        {
+            // DWM scales the desktop thumbnail for us. Match the canvas aspect
+            // ratio so the thumbnail is not squeezed, while retaining roughly
+            // the same pixel count as the blurred output texture.
+            thumbnailHeight = Math.Max(16, wantHeight);
+            thumbnailWidth = Math.Max(16,
+                (int)Math.Round(thumbnailHeight * (screenRect.Width / (double)screenRect.Height)));
+        }
+        if (!Capture(screenRect, screenCapture, thumbnailWidth, thumbnailHeight)) return null;
+        int capturedWidth = _captureWidth;
+        int capturedHeight = _captureHeight;
+        ulong captureHash = CaptureHash(capturedWidth, capturedHeight);
         if (_hasBlurredFrame &&
             surfaceWidthDip == _lastSurfaceWidthDip &&
             surfaceHeightDip == _lastSurfaceHeightDip &&
@@ -121,10 +142,6 @@ internal sealed class BackdropBlurRenderer : IDisposable
             return null;
         }
 
-        int wantWidth = Math.Max(16, (int)Math.Ceiling(surfaceWidthDip * TextureScale));
-        int wantHeight = Math.Max(16, (int)Math.Ceiling(surfaceHeightDip * TextureScale));
-        int newOutputWidth = (wantWidth + 15) / 16 * 16;
-        int newOutputHeight = wantHeight;
         if (newOutputWidth != _outputWidth || newOutputHeight != _outputHeight)
         {
             _outputWidth = newOutputWidth;
@@ -134,7 +151,7 @@ internal sealed class BackdropBlurRenderer : IDisposable
             _output = new byte[_outputWidth * _outputHeight * 4];
         }
 
-        Resample(screenRect.Width, screenRect.Height, _outputWidth, _outputHeight);
+        Resample(capturedWidth, capturedHeight, _outputWidth, _outputHeight);
         double aspectScale = Math.Sqrt(
             (_outputWidth / surfaceWidthDip) * (_outputHeight / surfaceHeightDip));
         double sigma = Math.Max(0.0, blurDip * aspectScale);
@@ -204,6 +221,8 @@ internal sealed class BackdropBlurRenderer : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _desktopThumbnail?.Dispose();
+        _desktopThumbnail = null;
         Reset();
         if (_memoryDc != IntPtr.Zero)
         {
@@ -271,10 +290,56 @@ internal sealed class BackdropBlurRenderer : IDisposable
         _desktopHeight = height;
     }
 
-    private bool Capture(RectI rect, bool foregroundCapture)
+    private bool Capture(RectI rect, bool screenCapture, int thumbnailWidth, int thumbnailHeight)
     {
+        IntPtr desktop = IntPtr.Zero;
+        int desktopWidth = 0;
+        int desktopHeight = 0;
+        int sourceX = 0;
+        int sourceY = 0;
         int width = rect.Width;
         int height = rect.Height;
+        bool useThumbnail = false;
+        if (!screenCapture && !_desktopThumbnailUnavailable)
+        {
+            try
+            {
+                _desktopThumbnail ??= new DesktopThumbnailCapture();
+                useThumbnail = true;
+            }
+            catch
+            {
+                _desktopThumbnailUnavailable = true;
+                _desktopThumbnail?.Dispose();
+                _desktopThumbnail = null;
+            }
+        }
+        if (!screenCapture && useThumbnail)
+        {
+            width = thumbnailWidth;
+            height = thumbnailHeight;
+        }
+        else if (!screenCapture)
+        {
+            // Fallback for systems where DWM thumbnail composition is not
+            // available: read the complete desktop shell, then crop the exact
+            // screen rectangle. It is still layer-correct; it updates animated
+            // wallpapers too, but costs a full-desktop GDI render per frame.
+            desktop = GetShellWindow();
+            if (desktop == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetShellWindow failed");
+            if (!GetWindowRect(desktop, out RawRect desktopRaw))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetWindowRect(desktop) failed");
+            desktopWidth = desktopRaw.Right - desktopRaw.Left;
+            desktopHeight = desktopRaw.Bottom - desktopRaw.Top;
+            if (desktopWidth <= 0 || desktopHeight <= 0)
+                throw new InvalidOperationException("The desktop shell has no capturable area.");
+            sourceX = rect.Left - desktopRaw.Left;
+            sourceY = rect.Top - desktopRaw.Top;
+            if (sourceX < 0 || sourceY < 0 || sourceX + rect.Width > desktopWidth ||
+                sourceY + rect.Height > desktopHeight)
+                throw new InvalidOperationException("The requested Dock area is outside the desktop shell surface.");
+        }
         if (width != _captureWidth || height != _captureHeight)
         {
             ReleaseCaptureSurface();
@@ -301,41 +366,32 @@ internal sealed class BackdropBlurRenderer : IDisposable
                 _originalBitmap = SelectObject(_memoryDc, _bitmap);
             }
 
-            if (foregroundCapture)
+            if (screenCapture)
             {
-                // The Dock keeps WDA_EXCLUDEFROMCAPTURE for the whole
-                // foreground session. Toggling it around each BitBlt made DWM
-                // re-evaluate the top-level window 30 times a second and could
-                // stall composition for the entire desktop.
+                // Foreground: the Dock keeps WDA_EXCLUDEFROMCAPTURE for the
+                // whole session. Toggling it around each BitBlt made DWM
+                // re-evaluate the top-level window 30 times a second and stall
+                // composition. Only this foreground path may include windows
+                // that sit above the Dock's desktop layer.
                 bool copied = BitBlt(_memoryDc, 0, 0, width, height, screenDc, rect.Left, rect.Top,
                     SrcCopy | CaptureBlt);
                 int error = copied ? 0 : Marshal.GetLastWin32Error();
                 if (!copied) throw new Win32Exception(error, "BitBlt(screen) failed");
             }
+            else if (useThumbnail)
+            {
+                // Desktop layer: read the live DWM thumbnail from the tiny
+                // off-screen helper. DWM supplies only the desktop shell
+                // (animated wallpaper and icons), already cropped and scaled.
+                IntPtr helper = _desktopThumbnail!.Configure(rect, width, height);
+                if (!PrintWindow(helper, _memoryDc, PwRenderFullContent))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "PrintWindow(desktop thumbnail) failed");
+            }
             else
             {
-                // Desktop layer: capture the desktop shell window itself. It
-                // contains wallpaper and all desktop icons and excludes every
-                // ordinary application window, regardless of what covers the
-                // Dock visually. PrintWindow renders its live DWM content.
-                // Its output is always anchored at the desktop window's top-left
-                // (HDC viewport transforms are ignored), so render the complete
-                // shell surface and BitBlt the screen-aligned slice we need.
-                IntPtr desktop = GetShellWindow();
-                if (desktop == IntPtr.Zero)
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "GetShellWindow failed");
-                if (!GetWindowRect(desktop, out RawRect desktopRaw))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "GetWindowRect(desktop) failed");
-                int desktopWidth = desktopRaw.Right - desktopRaw.Left;
-                int desktopHeight = desktopRaw.Bottom - desktopRaw.Top;
-                if (desktopWidth <= 0 || desktopHeight <= 0)
-                    throw new InvalidOperationException("The desktop shell has no capturable area.");
-                int sourceX = rect.Left - desktopRaw.Left;
-                int sourceY = rect.Top - desktopRaw.Top;
-                if (sourceX < 0 || sourceY < 0 || sourceX + width > desktopWidth || sourceY + height > desktopHeight)
-                    throw new InvalidOperationException("The requested Dock area is outside the desktop shell surface.");
                 EnsureDesktopSurface(screenDc, desktopWidth, desktopHeight);
-                if (!PrintWindow(desktop, _desktopDc, PwRenderFullContent))
+                bool printed = PrintWindow(desktop, _desktopDc, PwRenderFullContent);
+                if (!printed)
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "PrintWindow(desktop) failed");
                 if (!BitBlt(_memoryDc, 0, 0, width, height, _desktopDc, sourceX, sourceY, SrcCopy))
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "BitBlt(desktop slice) failed");
