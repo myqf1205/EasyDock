@@ -109,7 +109,7 @@
                 <StackPanel Margin="16,0,16,16" Spacing="5">
                     <TextBlock x:Name="StatusText" TextWrapping="Wrap" FontSize="12"
                                Foreground="{ThemeResource EasyDockMutedTextBrush}" />
-                    <TextBlock Text="v1.0.2-beta" FontSize="12"
+                    <TextBlock Text="v1.1" FontSize="12"
                                Foreground="{ThemeResource EasyDockMutedTextBrush}" />
                 </StackPanel>
             </NavigationView.PaneFooter>

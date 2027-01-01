@@ -5,10 +5,10 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>EasyDock</RootNamespace>
     <AssemblyName>EasyDock</AssemblyName>
-    <Version>1.0.2-beta</Version>
-    <InformationalVersion>1.0.2-beta</InformationalVersion>
-    <FileVersion>1.0.2.0</FileVersion>
-    <AssemblyVersion>1.0.2.0</AssemblyVersion>
+    <Version>1.1</Version>
+    <InformationalVersion>1.1</InformationalVersion>
+    <FileVersion>1.1.0.0</FileVersion>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
     <Product>EasyDock</Product>
     <AssemblyTitle>EasyDock</AssemblyTitle>
     <Description>EasyDock</Description>
